@@ -1,0 +1,121 @@
+================================================================================
+HƯỚNG DẪN MỞ VÀ SỬ DỤNG ỨNG DỤNG WEB
+QUẢN LÝ CHI PHÍ, NGHIỆM THU & BẢN VẼ XÂY DỰNG NHÀ PHỐ
+================================================================================
+
+1. CẤU TRÚC THƯ MỤC ỨNG DỤNG
+--------------------------------------------------------------------------------
+Thư mục `QuanLyXayDungNhaPho` gồm các thành phần:
+  - index.html             : Tệp chính để mở ứng dụng trên trình duyệt.
+  - css/styles.css         : Giao diện chuẩn đáp ứng (Responsive) cho máy tính & điện thoại.
+  - js/defaultData.js      : Bộ hạng mục mẫu chuẩn nhà phố 6 giai đoạn & bản vẽ PDF mẫu.
+  - js/db.js               : Hệ thống lưu trữ IndexedDB (số liệu + ảnh nghiệm thu + file PDF).
+  - js/charts.js           : Biểu đồ tỷ trọng chi phí & so sánh Dự kiến vs Thực tế.
+  - js/pdfViewer.js        : Trình xem bản vẽ PDF tích hợp ngay trong ứng dụng.
+  - js/app.js              : Toàn bộ logic quản lý, nghiệm thu, lọc, sao lưu & khôi phục.
+  - Huong_Dan_Su_Dung.txt  : Tệp hướng dẫn sử dụng này.
+
+
+2. CÁCH MỞ ỨNG DỤNG
+--------------------------------------------------------------------------------
+A. Mở nhanh trực tiếp trên máy tính (Không cần cài đặt gì thêm):
+   1. Mở thư mục `QuanLyXayDungNhaPho`.
+   2. Nhấp đúp chuột (Double-click) vào tệp `index.html`.
+   3. Ứng dụng sẽ mở ngay bằng trình duyệt Google Chrome, Microsoft Edge hoặc Firefox.
+   * Khuyên dùng Google Chrome hoặc Microsoft Edge bản mới để hỗ trợ IndexedDB và
+     xem PDF mượt mà nhất.
+
+B. Mở trên điện thoại (hoặc truy cập chung từ máy tính & điện thoại cùng Wi-Fi):
+   Cách 1 — Chạy máy chủ nội bộ nhanh bằng Python (nếu máy có cài Python):
+     - Mở PowerShell / Command Prompt tại thư mục `QuanLyXayDungNhaPho`.
+     - Chạy lệnh:  python -m http.server 8080
+     - Trên máy tính mở:  http://localhost:8080
+     - Trên điện thoại (cùng Wi-Fi với máy tính) mở:  http://<IP-máy-tính>:8080
+       (Xem IP máy tính bằng lệnh `ipconfig`, mục IPv4 Address, VD: 192.168.1.15:8080).
+
+   Cách 2 — Đưa lên hosting miễn phí (Netlify Drop / GitHub Pages / Vercel):
+     - Kéo thả cả thư mục `QuanLyXayDungNhaPho` lên https://app.netlify.com/drop
+       để nhận ngay đường dẫn HTTPS, sau đó mở trên điện thoại và chọn "Thêm vào
+       màn hình chính" (Add to Home Screen) để dùng như ứng dụng di động khi ra công trường.
+
+
+3. HƯỚNG DẪN SỬ DỤNG CÁC TÍNH NĂNG CHÍNH
+--------------------------------------------------------------------------------
+
+(1) TỔNG QUAN (DASHBOARD) & THÔNG TIN CÔNG TRÌNH
+  - Nhấn biểu tượng cây bút bên cạnh tên công trình ở thanh trên cùng để cập nhật:
+    Tên công trình, Địa chỉ, Chủ đầu tư, Nhà thầu, Quy mô, Ngày khởi công.
+  - Bảng tổng hợp ở đầu trang luôn tự động tính theo thời gian thực:
+    + Tổng ngân sách dự kiến
+    + Tổng chi phí thực tế (Tự động cảnh báo màu ĐỎ nếu vượt dự kiến)
+    + Tổng tiền đã chi & % giải ngân
+    + Tổng tiền còn lại cần thanh toán (Còn nợ)
+    + Tiến độ nghiệm thu đạt trên tổng số hạng mục
+  - Biểu đồ tỷ trọng chi phí theo 6 giai đoạn (có thể bấm chuyển giữa Thực tế / Dự kiến)
+    và biểu đồ so sánh Dự kiến vs Thực tế. Nhấn trực tiếp vào từng giai đoạn trên biểu đồ
+    để nhảy nhanh tới danh sách hạng mục của giai đoạn đó.
+  - Có nút "Thu gọn biểu đồ" nếu bạn muốn có thêm không gian xem bảng trên màn hình nhỏ.
+
+(2) QUẢN LÝ 6 GIAI ĐOẠN & CHI PHÍ (DỰ KIẾN VS. THỰC TẾ)
+  - Ứng dụng đã tạo sẵn 6 giai đoạn chuẩn xây dựng nhà phố với các hạng mục mẫu thực tế:
+      GĐ 1: Xin phép xây dựng & Pháp lý
+      GĐ 2: Thiết kế kỹ thuật
+      GĐ 3: Thi công phần thô & Nhân công hoàn thiện
+      GĐ 4: Vật tư hoàn thiện
+      GĐ 5: Nội thất
+      GĐ 6: Hoàn công & Bàn giao
+  - Chọn từng giai đoạn trên thanh 6 giai đoạn (hoặc chọn "Tất cả" để xem toàn công trình).
+  - Thêm / Sửa / Xóa hạng mục:
+    + Nhấn "+ Thêm hạng mục" để tạo hạng mục mới.
+    + Nhấn biểu tượng cây bút để sửa ĐVT, Khối lượng, Chi phí dự kiến, Chi phí thực tế,
+      Đã thanh toán, Trạng thái, Lưu ý kỹ thuật và Bản vẽ liên kết.
+    + Cột "Còn nợ lại" = Thực tế - Đã thanh toán (tự động tính).
+    + Cột "Chênh lệch" = Thực tế - Dự kiến (tự động tô màu ĐỎ cảnh báo khi vượt dự kiến,
+      màu XANH LÁ khi tiết kiệm).
+  - Có thể lọc nhanh các hạng mục "⚠ Vượt dự kiến", "Còn nợ thanh toán" hoặc tìm theo tên.
+
+(3) NGHIỆM THU HÌNH ẢNH & LƯU Ý KỸ THUẬT CHUYỂN GIAI ĐOẠN
+  - Mỗi hạng mục có trạng thái theo quy trình 3 bước:
+      [Chưa làm] -> [Đang thi công] -> [Đã nghiệm thu đạt]
+  - Khi chuyển sang giai đoạn sau trong khi giai đoạn trước còn hạng mục chưa đánh dấu
+    "Đã nghiệm thu đạt", ứng dụng sẽ hiện thanh cảnh báo nhắc nhở để đảm bảo quy trình.
+  - Khung nổi bật màu vàng cam "Ghi chú & Lưu ý kỹ thuật trước cho hạng mục tiếp theo":
+    + Có ở đầu mỗi giai đoạn (nhấn "Chỉnh sửa lưu ý" để cập nhật ngay) và ở từng hạng mục
+      chi tiết, giúp ghi nhớ các mốc kỹ thuật quan trọng như vị trí chờ ống nước, điện
+      thang máy 3 pha, cao độ cos ±0.000, ngâm nước chống thấm 48h...
+  - Ảnh nghiệm thu:
+    + Nhấn nút "📷 Ảnh nghiệm thu" ở từng hạng mục.
+    + Trên điện thoại, nhấn "Chụp ảnh trực tiếp (Camera)" để mở camera sau chụp ngoài
+      công trình và lưu thẳng vào hạng mục kèm Ngày chụp + Mô tả ngắn.
+    + Hoặc nhấn "Tải nhiều ảnh từ thiết bị" để chọn nhiều ảnh cùng lúc.
+    + Ảnh được tự động tối ưu độ phân giải sắc nét và lưu mượt trong IndexedDB.
+    + Nhấn vào từng ảnh để xem phóng to (Lightbox), chỉnh sửa mô tả/ngày chụp hoặc tải về.
+
+(4) KHO BẢN VẼ PDF & XEM TRỰC TIẾP TRÊN ỨNG DỤNG
+  - Chuyển sang tab "Kho Bản Vẽ PDF":
+    + Nhấn "Tải lên bản vẽ PDF" (hoặc kéo thả file PDF vào khung tải lên).
+    + Nhập Tên bản vẽ, Mã hiệu (VD: KT-01, KC-02), chọn phân loại (Kiến trúc, Kết cấu,
+      Điện nước M&E, Hoàn công) và tích chọn các giai đoạn liên quan.
+    + Nhấn "👁 Xem trực tiếp PDF" để mở ngay trình xem PDF tích hợp bên trong ứng dụng:
+      hỗ trợ Phóng to (+), Thu nhỏ (-), Vừa khung, Tỷ lệ 100%, Xoay trang 90 độ, Chuyển
+      trang (phím mũi tên Trái/Phải) và Toàn màn hình.
+  - Ngay trong màn hình từng giai đoạn và từng hạng mục, các bản vẽ đã gắn link sẽ hiển thị
+    thành thẻ màu xanh — chỉ cần bấm vào là xem bản vẽ ngay mà không cần chuyển tab!
+  - Có sẵn 1 bản vẽ PDF mẫu ("KT-01 / KC-02") để bạn bấm thử trình xem PDF ngay lần đầu mở.
+
+(5) LƯU TRỮ INDEXEDDB, SAO LƯU & KHÔI PHỤC DỮ LIỆU
+  - Toàn bộ số liệu, ảnh nghiệm thu và các file PDF dung lượng lớn được lưu cục bộ trong
+    IndexedDB của trình duyệt (không bị giới hạn 5MB như localStorage).
+  - LƯU Ý QUAN TRỌNG: Dữ liệu nằm trong trình duyệt của thiết bị bạn đang mở. Nếu bạn xóa
+    sạch dữ liệu duyệt web (Clear Site Data) hoặc đổi máy/điện thoại mới, hãy sao lưu trước:
+    1. Vào tab "Sao lưu & Dữ liệu" (hoặc bấm nút "Sao lưu" trên góc phải thanh tiêu đề).
+    2. Nhấn "Xuất dữ liệu sao lưu (.json)" -> Trình duyệt tải về 1 file dự phòng chứa toàn
+       bộ số liệu chi phí, ghi chú, hình ảnh nghiệm thu và các file PDF.
+    3. Để chuyển sang điện thoại hoặc máy tính khác: mở ứng dụng trên thiết bị mới, vào tab
+       "Sao lưu & Dữ liệu", nhấn "Khôi phục dữ liệu từ file (.json)" và chọn file vừa xuất.
+  - Ngoài ra còn có nút "Xuất bảng chi phí Excel (.csv)" để mở bằng Microsoft Excel khi cần
+    in ấn hoặc đối chiếu quyết toán với nhà thầu.
+
+================================================================================
+Chúc công trình nhà phố của bạn thi công suôn sẻ, đúng tiến độ và tối ưu chi phí!
+================================================================================
