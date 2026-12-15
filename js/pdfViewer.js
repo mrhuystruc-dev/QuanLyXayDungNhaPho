@@ -1,7 +1,7 @@
 // ============================================================================
 // TRÌNH XEM BẢN VẼ PDF TRỰC TIẾP TRONG ỨNG DỤNG
-// - Hỗ trợ nhúng Google Drive (/preview) xem trực tiếp không cần tải về
-// - Hỗ trợ PDF.js (Zoom/Xoay/Chuyển trang) cho file PDF Base64 (Firestore) & Blob cục bộ
+// - PDF.js: Zoom +/-, Vừa khung, 100%, Chuyển trang, Xoay trái/phải 90°, Bàn tay kéo pan (chuột & cảm ứng)
+// - Google Drive (/preview): Lớp phủ Bàn tay kéo pan 360°, Zoom +/-, Xoay trái/phải 90° & "Mở tab mới"
 // ============================================================================
 
 window.InAppPdfViewer = (function () {
@@ -19,6 +19,7 @@ window.InAppPdfViewer = (function () {
   let pdfJsPageGroupEl = null;
   let pdfJsZoomGroupEl = null;
   let openExternalBtnEl = null;
+  let handToolBtnEl = null;
 
   let currentPdfDoc = null;
   let currentPdfRecord = null;
@@ -28,10 +29,21 @@ window.InAppPdfViewer = (function () {
   let currentPage = 1;
   let totalPages = 1;
   let scale = 1.0;
-  let rotation = 0;
+  let iframeZoom = 1.0;
+  let rotation = 0; // bội số của 90 (0, 90, 180, 270)
   let isRendering = false;
   let pendingRender = false;
   let usingFallback = false;
+
+  // Trạng thái Bàn tay di chuyển (Pan) độc lập cho cả PDF.js Canvas & Google Drive Iframe
+  let handToolActive = true;
+  let panX = 0;
+  let panY = 0;
+  let isPanning = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1.0;
 
   function init() {
     modalEl = document.getElementById('pdfViewerModal');
@@ -50,6 +62,7 @@ window.InAppPdfViewer = (function () {
     pdfJsPageGroupEl = document.getElementById('pdfJsPageGroup');
     pdfJsZoomGroupEl = document.getElementById('pdfJsZoomGroup');
     openExternalBtnEl = document.getElementById('pdfOpenExternalBtn');
+    handToolBtnEl = document.getElementById('pdfHandToolBtn');
 
     document.getElementById('pdfCloseBtn')?.addEventListener('click', close);
     document.getElementById('pdfPrevPageBtn')?.addEventListener('click', prevPage);
@@ -58,36 +71,215 @@ window.InAppPdfViewer = (function () {
     document.getElementById('pdfZoomOutBtn')?.addEventListener('click', zoomOut);
     document.getElementById('pdfFitWidthBtn')?.addEventListener('click', fitWidth);
     document.getElementById('pdfResetZoomBtn')?.addEventListener('click', resetZoom);
-    document.getElementById('pdfRotateBtn')?.addEventListener('click', rotate);
+    document.getElementById('pdfRotateLeftBtn')?.addEventListener('click', () => rotateBy(-90));
+    document.getElementById('pdfRotateRightBtn')?.addEventListener('click', () => rotateBy(90));
     document.getElementById('pdfFullscreenBtn')?.addEventListener('click', toggleFullscreen);
     document.getElementById('pdfDownloadBtn')?.addEventListener('click', downloadCurrent);
     openExternalBtnEl?.addEventListener('click', openExternal);
+    handToolBtnEl?.addEventListener('click', toggleHandTool);
 
     pageInputEl?.addEventListener('change', () => {
       const val = parseInt(pageInputEl.value, 10);
       if (!isNaN(val) && val >= 1 && val <= totalPages) {
         currentPage = val;
+        resetPan();
         scheduleRender();
       } else {
         pageInputEl.value = currentPage;
       }
     });
 
+    // Gắn sự kiện kéo Bàn tay + Zoom chuột/chụm 2 ngón cho khung PDF.js Canvas
+    bindSurfacePanAndZoom(canvasWrapEl, false);
+
+    // Kết thúc kéo toàn cục (kể cả khi chuột ra khỏi khung)
+    window.addEventListener('mousemove', handleGlobalMouseMove);
+    window.addEventListener('mouseup', handleGlobalMouseUp);
+
     document.addEventListener('keydown', (e) => {
       if (!modalEl || !modalEl.classList.contains('open')) return;
       if (e.key === 'Escape') {
         close();
+      } else if (e.key === '+' || e.key === '=') {
+        zoomIn();
+      } else if (e.key === '-') {
+        zoomOut();
+      } else if (e.key === '[') {
+        rotateBy(-90);
+      } else if (e.key === ']') {
+        rotateBy(90);
       } else if (!usingFallback) {
         if (e.key === 'ArrowRight') nextPage();
         else if (e.key === 'ArrowLeft') prevPage();
-        else if (e.key === '+' || e.key === '=') zoomIn();
-        else if (e.key === '-') zoomOut();
       }
     });
 
     modalEl.addEventListener('click', (e) => {
       if (e.target === modalEl) close();
     });
+  }
+
+  // ==================== ÁP DỤNG TRANSFORM PAN / ZOOM / ROTATE ====================
+  function applyCanvasTransform() {
+    if (!canvasEl) return;
+    canvasEl.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px)`;
+  }
+
+  function applyIframeTransform() {
+    const stage = document.getElementById('pdfIframeStage');
+    if (stage) {
+      // Quan trọng: translate đặt ngoài cùng (trái nhất) để kéo chuột luôn đúng hướng màn hình kể cả sau khi xoay 90°/180°/270°
+      stage.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px) scale(${iframeZoom}) rotate(${rotation}deg)`;
+    }
+    if (zoomLabelEl) {
+      zoomLabelEl.textContent = `${Math.round(iframeZoom * 100)}%`;
+    }
+  }
+
+  function resetPan() {
+    panX = 0;
+    panY = 0;
+    if (usingFallback) {
+      applyIframeTransform();
+    } else {
+      applyCanvasTransform();
+    }
+  }
+
+  // ==================== SỰ KIỆN KÉO BÀN TAY (CHUỘT + CẢM ỨNG + PINCH) ====================
+  function getTouchDist(t1, t2) {
+    return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+  }
+
+  function handleGlobalMouseMove(e) {
+    if (!isPanning) return;
+    e.preventDefault();
+    panX = e.clientX - dragStartX;
+    panY = e.clientY - dragStartY;
+    if (usingFallback) applyIframeTransform();
+    else applyCanvasTransform();
+  }
+
+  function handleGlobalMouseUp() {
+    if (!isPanning) return;
+    isPanning = false;
+    canvasWrapEl?.classList.remove('is-panning');
+    document.getElementById('pdfIframeScroller')?.classList.remove('is-panning');
+  }
+
+  function bindSurfacePanAndZoom(surfaceEl, isIframeSurface) {
+    if (!surfaceEl) return;
+
+    surfaceEl.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !handToolActive) return;
+      e.preventDefault();
+      isPanning = true;
+      dragStartX = e.clientX - panX;
+      dragStartY = e.clientY - panY;
+      if (isIframeSurface) {
+        document.getElementById('pdfIframeScroller')?.classList.add('is-panning');
+      } else {
+        canvasWrapEl?.classList.add('is-panning');
+      }
+    });
+
+    // Lăn chuột để phóng to / thu nhỏ mượt khi bật chế độ Bàn tay (hoặc giữ Ctrl)
+    surfaceEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (!handToolActive && !(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        if (e.deltaY < 0) zoomIn();
+        else zoomOut();
+      },
+      { passive: false }
+    );
+
+    // Cảm ứng điện thoại: 1 ngón kéo di chuyển, 2 ngón chụm phóng to/thu nhỏ
+    surfaceEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!handToolActive) return;
+        if (e.touches.length === 1) {
+          isPanning = true;
+          dragStartX = e.touches[0].clientX - panX;
+          dragStartY = e.touches[0].clientY - panY;
+        } else if (e.touches.length === 2) {
+          isPanning = false;
+          pinchStartDist = getTouchDist(e.touches[0], e.touches[1]);
+          pinchStartZoom = isIframeSurface ? iframeZoom : scale;
+        }
+      },
+      { passive: true }
+    );
+
+    surfaceEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!handToolActive) return;
+        if (e.touches.length === 1 && isPanning) {
+          e.preventDefault();
+          panX = e.touches[0].clientX - dragStartX;
+          panY = e.touches[0].clientY - dragStartY;
+          if (isIframeSurface) applyIframeTransform();
+          else applyCanvasTransform();
+        } else if (e.touches.length === 2 && pinchStartDist > 0) {
+          e.preventDefault();
+          const dist = getTouchDist(e.touches[0], e.touches[1]);
+          const ratio = dist / pinchStartDist;
+          if (isIframeSurface) {
+            iframeZoom = Math.min(3.5, Math.max(0.5, +(pinchStartZoom * ratio).toFixed(2)));
+            applyIframeTransform();
+          } else {
+            scale = Math.min(4.0, Math.max(0.35, +(pinchStartZoom * ratio).toFixed(2)));
+            scheduleRender();
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    surfaceEl.addEventListener('touchend', () => {
+      isPanning = false;
+      pinchStartDist = 0;
+      canvasWrapEl?.classList.remove('is-panning');
+      document.getElementById('pdfIframeScroller')?.classList.remove('is-panning');
+    });
+  }
+
+  function updateHandToolUI() {
+    if (handToolBtnEl) {
+      handToolBtnEl.classList.toggle('active', handToolActive);
+      handToolBtnEl.textContent = handToolActive ? '✋ Bàn tay' : '👆 Con trỏ';
+      handToolBtnEl.title = handToolActive
+        ? 'Chế độ Bàn tay đang BẬT (nhấn giữ chuột/vuốt để kéo bản vẽ). Bấm để chuyển sang Con trỏ.'
+        : 'Đang ở chế độ Con trỏ thường. Bấm để bật chế độ Bàn tay kéo di chuyển.';
+    }
+
+    if (canvasWrapEl) {
+      canvasWrapEl.classList.toggle('hand-tool-on', handToolActive);
+    }
+
+    const panOverlay = fallbackWrapEl?.querySelector('.pdf-iframe-pan-overlay');
+    const iframeStage = document.getElementById('pdfIframeStage');
+    const statusChip = document.getElementById('pdfPanStatusChip');
+
+    if (panOverlay) {
+      panOverlay.classList.toggle('active', handToolActive);
+    }
+    if (iframeStage) {
+      iframeStage.classList.toggle('hand-blocked', handToolActive);
+    }
+    if (statusChip) {
+      statusChip.textContent = handToolActive
+        ? '✋ Chế độ Bàn tay đang BẬT: nhấn giữ kéo di chuyển · lăn chuột phóng to · bấm nút "✋ Bàn tay" để tương tác bên trong Google Drive'
+        : '👆 Chế độ Con trỏ: đang tương tác trực tiếp với khung Google Drive · bấm "👆 Con trỏ" để bật lại Bàn tay di chuyển';
+    }
+  }
+
+  function toggleHandTool() {
+    handToolActive = !handToolActive;
+    updateHandToolUI();
   }
 
   function hasPdfJs() {
@@ -128,14 +320,20 @@ window.InAppPdfViewer = (function () {
     currentPage = 1;
     totalPages = 1;
     scale = 1.0;
+    iframeZoom = 1.0;
     rotation = 0;
+    panX = 0;
+    panY = 0;
     usingFallback = false;
+    handToolActive = true;
 
     const catObj = (window.APP_CONSTANTS?.PDF_CATEGORIES || []).find(
       (c) => c.key === pdfRecord.category
     );
 
-    const isDrive = pdfRecord.sourceType === 'gdrive' || (pdfRecord.previewUrl && pdfRecord.previewUrl.includes('drive.google.com'));
+    const isDrive =
+      pdfRecord.sourceType === 'gdrive' ||
+      (pdfRecord.previewUrl && pdfRecord.previewUrl.includes('drive.google.com'));
     const rawSize = pdfRecord.fileSize || (pdfRecord.blob ? pdfRecord.blob.size : 0);
     const sizeKb = rawSize > 0 ? Math.max(1, Math.round(rawSize / 1024)) : 0;
     const sizeText =
@@ -153,8 +351,9 @@ window.InAppPdfViewer = (function () {
     modalEl.classList.add('open');
     document.body.classList.add('modal-open');
     showLoading(true);
+    updateHandToolUI();
 
-    // 1. ƯU TIÊN NHÚNG GOOGLE DRIVE /PREVIEW HOẶC URL BÊN NGOÀI TRỰC TIẾP TRONG APP
+    // 1. NHÚNG GOOGLE DRIVE /PREVIEW HOẶC URL BÊN NGOÀI TRỰC TIẾP TRONG APP
     if (hasLink && !hasBinary) {
       let embedUrl = pdfRecord.previewUrl || pdfRecord.originalUrl;
       if (window.DataService && window.DataService.parseDriveOrPdfUrl && !pdfRecord.previewUrl) {
@@ -172,7 +371,7 @@ window.InAppPdfViewer = (function () {
     // 2. FILE PDF NHÚNG TRỰC TIẾP (BASE64 FIRESTORE HOẶC BLOB INDEXEDDB)
     const pdfBlob = pdfRecord.blob || dataUrlToBlob(pdfRecord.dataUrl);
     currentBlobUrl = URL.createObjectURL(pdfBlob);
-    if (openExternalBtnEl) openExternalBtnEl.style.display = 'none';
+    currentExternalViewUrl = currentBlobUrl;
 
     if (hasPdfJs()) {
       try {
@@ -195,8 +394,10 @@ window.InAppPdfViewer = (function () {
           engineBadgeEl.style.background = '#DC2626';
         }
         togglePdfJsControls(true);
+        if (openExternalBtnEl) openExternalBtnEl.style.display = 'inline-flex';
 
         await fitWidth();
+        updateHandToolUI();
         showLoading(false);
         return;
       } catch (err) {
@@ -210,8 +411,12 @@ window.InAppPdfViewer = (function () {
 
   function openEmbeddedIframeViewer(embedUrl, isDrive) {
     usingFallback = true;
+    iframeZoom = 1.0;
+    rotation = 0;
+    panX = 0;
+    panY = 0;
     canvasWrapEl.style.display = 'none';
-    fallbackWrapEl.style.display = 'flex';
+    fallbackWrapEl.style.display = 'block';
     togglePdfJsControls(false);
 
     if (engineBadgeEl) {
@@ -219,25 +424,36 @@ window.InAppPdfViewer = (function () {
       engineBadgeEl.style.background = isDrive ? '#059669' : '#2563EB';
     }
     if (openExternalBtnEl) {
-      openExternalBtnEl.style.display = currentExternalViewUrl ? 'inline-flex' : 'none';
+      openExternalBtnEl.style.display = 'inline-flex';
     }
+    if (zoomLabelEl) zoomLabelEl.textContent = '100%';
 
     fallbackWrapEl.innerHTML = `
-      <iframe
-        class="pdf-fallback-frame"
-        src="${embedUrl}"
-        allow="autoplay"
-        allowfullscreen
-        title="Xem bản vẽ PDF trực tiếp"
-      ></iframe>
+      <div class="pdf-iframe-scroller" id="pdfIframeScroller">
+        <div class="pdf-iframe-stage hand-blocked" id="pdfIframeStage">
+          <iframe
+            class="pdf-fallback-frame"
+            src="${embedUrl}"
+            allow="autoplay"
+            allowfullscreen
+            title="Xem bản vẽ PDF trực tiếp"
+          ></iframe>
+        </div>
+        <div class="pdf-iframe-pan-overlay active" id="pdfIframePanOverlay"></div>
+        <div class="pdf-pan-status-chip" id="pdfPanStatusChip"></div>
+      </div>
     `;
+
+    const panOverlay = document.getElementById('pdfIframePanOverlay');
+    bindSurfacePanAndZoom(panOverlay, true);
+    applyIframeTransform();
+    updateHandToolUI();
   }
 
-  function togglePdfJsControls(enabled) {
-    if (pdfJsPageGroupEl) pdfJsPageGroupEl.style.display = enabled ? 'inline-flex' : 'none';
-    if (pdfJsZoomGroupEl) pdfJsZoomGroupEl.style.display = enabled ? 'inline-flex' : 'none';
-    const rotateBtn = document.getElementById('pdfRotateBtn');
-    if (rotateBtn) rotateBtn.style.display = enabled ? 'inline-flex' : 'none';
+  function togglePdfJsControls(isPdfJs) {
+    if (pdfJsPageGroupEl) pdfJsPageGroupEl.style.display = isPdfJs ? 'inline-flex' : 'none';
+    // Cụm Zoom +/-, Vừa khung, 100%, Bàn tay & Xoay trái/phải luôn hiển thị cho CẢ PDF.js lẫn Google Drive!
+    if (pdfJsZoomGroupEl) pdfJsZoomGroupEl.style.display = 'inline-flex';
   }
 
   function showLoading(flag) {
@@ -269,6 +485,7 @@ window.InAppPdfViewer = (function () {
       ctx.clearRect(0, 0, viewport.width, viewport.height);
 
       await page.render({ canvasContext: ctx, viewport }).promise;
+      applyCanvasTransform();
 
       pageInputEl.value = currentPage;
       zoomLabelEl.textContent = Math.round(scale * 100) + '%';
@@ -293,7 +510,14 @@ window.InAppPdfViewer = (function () {
   }
 
   async function fitWidth() {
-    if (!currentPdfDoc || usingFallback) return;
+    panX = 0;
+    panY = 0;
+    if (usingFallback) {
+      iframeZoom = 1.0;
+      applyIframeTransform();
+      return;
+    }
+    if (!currentPdfDoc) return;
     try {
       const page = await currentPdfDoc.getPage(currentPage);
       const baseViewport = page.getViewport({ scale: 1.0, rotation });
@@ -306,38 +530,64 @@ window.InAppPdfViewer = (function () {
   }
 
   function zoomIn() {
-    if (usingFallback || !currentPdfDoc) return;
-    scale = Math.min(3.5, +(scale + 0.2).toFixed(2));
+    if (usingFallback) {
+      iframeZoom = Math.min(3.5, +(iframeZoom + 0.25).toFixed(2));
+      applyIframeTransform();
+      return;
+    }
+    if (!currentPdfDoc) return;
+    scale = Math.min(4.0, +(scale + 0.25).toFixed(2));
     scheduleRender();
   }
 
   function zoomOut() {
-    if (usingFallback || !currentPdfDoc) return;
-    scale = Math.max(0.35, +(scale - 0.2).toFixed(2));
+    if (usingFallback) {
+      iframeZoom = Math.max(0.5, +(iframeZoom - 0.25).toFixed(2));
+      applyIframeTransform();
+      return;
+    }
+    if (!currentPdfDoc) return;
+    scale = Math.max(0.35, +(scale - 0.25).toFixed(2));
     scheduleRender();
   }
 
   function resetZoom() {
-    if (usingFallback || !currentPdfDoc) return;
+    panX = 0;
+    panY = 0;
+    rotation = 0;
+    if (usingFallback) {
+      iframeZoom = 1.0;
+      applyIframeTransform();
+      return;
+    }
+    if (!currentPdfDoc) return;
     scale = 1.0;
     scheduleRender();
   }
 
-  function rotate() {
-    if (usingFallback || !currentPdfDoc) return;
-    rotation = (rotation + 90) % 360;
+  function rotateBy(deltaDeg) {
+    rotation = (rotation + deltaDeg + 360) % 360;
+    panX = 0;
+    panY = 0;
+    if (usingFallback) {
+      applyIframeTransform();
+      return;
+    }
+    if (!currentPdfDoc) return;
     scheduleRender();
   }
 
   function prevPage() {
     if (usingFallback || !currentPdfDoc || currentPage <= 1) return;
     currentPage--;
+    resetPan();
     scheduleRender();
   }
 
   function nextPage() {
     if (usingFallback || !currentPdfDoc || currentPage >= totalPages) return;
     currentPage++;
+    resetPan();
     scheduleRender();
   }
 
@@ -354,8 +604,9 @@ window.InAppPdfViewer = (function () {
   }
 
   function openExternal() {
-    if (!currentExternalViewUrl) return;
-    window.open(currentExternalViewUrl, '_blank', 'noopener,noreferrer');
+    const targetUrl = currentExternalViewUrl || currentBlobUrl || currentRemoteUrl;
+    if (!targetUrl) return;
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
   }
 
   function downloadCurrent() {
@@ -372,6 +623,11 @@ window.InAppPdfViewer = (function () {
   }
 
   function cleanup() {
+    isPanning = false;
+    panX = 0;
+    panY = 0;
+    rotation = 0;
+    if (canvasEl) canvasEl.style.transform = '';
     if (currentPdfDoc) {
       try {
         currentPdfDoc.destroy();

@@ -40,12 +40,12 @@ window.APP_CONFIG = {
   },
 
   // --------------------------------------------------------------------------
-  // 3. CẤU HÌNH TỰ ĐỘNG NÉN ẢNH NGHIỆM THU (LƯU BASE64 TRỰC TIẾP VÀO FIRESTORE)
-  //    Chiều rộng tối đa 900px, chất lượng JPEG 0.65, tự đảm bảo mỗi ảnh < 150 KB
+  // 3. CẤU HÌNH TỰ ĐỘNG NÉN ẢNH NGHIỆM THU (LƯU MỖI ẢNH 1 DOCUMENT RIÊNG TRONG FIRESTORE)
+  //    Chiều rộng tối đa 1600px, chất lượng JPEG 0.80 (soi rõ cốt thép/kỹ thuật, luôn < 1MB/doc)
   // --------------------------------------------------------------------------
   imageCompression: {
-    maxWidth: 900,
-    quality: 0.65,
-    maxBytes: 150 * 1024 // 150 KB
+    maxWidth: 1600,
+    quality: 0.80,
+    maxBytes: 680 * 1024 // ~680 KB nhị phân (~907 KB Base64) -> an toàn tuyệt đối dưới giới hạn 1MB/document của Firestore
   }
 };

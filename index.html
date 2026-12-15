@@ -8,12 +8,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/styles.css?v=20261215b" />
   <!-- Google Firebase SDK v10 (Compat) — Chỉ dùng Cloud Firestore (Gói Spark Miễn Phí, KHÔNG cần Storage) -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js" defer></script>
   <!-- PDF.js CDN để xem file PDF nhúng mẫu / file nhỏ trực tiếp (tự động fallback nếu offline) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <!-- SortableJS CDN để kéo thả sắp xếp hạng mục mượt trên cả chuột máy tính & cảm ứng điện thoại -->
+  <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js" defer></script>
 </head>
 <body>
   <!-- ================= MÀN HÌNH ĐĂNG NHẬP CÔNG TRÌNH (MÃ DỰ ÁN + MẬT KHẨU) ================= -->
@@ -102,6 +104,10 @@
         <button type="button" class="nav-tab active" data-tab="stages">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>
           <span>Tổng quan &amp; 6 Giai đoạn</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="estimate">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="2.5" width="14" height="15" rx="2"/><path d="M6.5 6.5h7M6.5 10h2.5m2 0h2.5M6.5 13.5h2.5m2 0h2.5"/></svg>
+          <span>Dự toán m²</span>
         </button>
         <button type="button" class="nav-tab" data-tab="pdfs">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 2h6l4 4v11a1 1 0 01-1 1H6a1 1 0 01-1-1V3a1 1 0 011-1z"/><path d="M12 2v4h4M8 10h5M8 13h5"/></svg>
@@ -221,6 +227,57 @@
       </section>
     </section>
 
+    <!-- ========== TAB MỚI: DỰ TOÁN SƠ BỘ (m²) ========== -->
+    <section id="tab-estimate" class="tab-panel">
+      <div class="section-head-row">
+        <div>
+          <h2 class="section-title">Dự Toán Sơ Bộ Theo Diện Tích Xây Dựng (m²)</h2>
+          <p class="section-desc">Tính nhanh tổng diện tích quy đổi và ngân sách dự kiến ban đầu theo gói Phần thô hoặc Trọn gói. Tự động lưu đồng bộ lên Firestore.</p>
+        </div>
+        <div class="section-head-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="resetEstimateRowsBtn">Khôi phục dòng mẫu</button>
+          <button type="button" class="btn btn-primary" id="syncEstimateToDashboardBtn">
+            🔄 Đồng bộ sang Ngân sách dự kiến ở Tổng quan
+          </button>
+        </div>
+      </div>
+
+      <!-- KPI TÓM TẮT DỰ TOÁN m² -->
+      <div class="estimate-kpi-grid" id="estimateKpiGrid"></div>
+
+      <!-- CHỌN NHANH GÓI ĐƠN GIÁ (PHẦN THÔ / TRỌN GÓI / TÙY CHỈNH) -->
+      <div class="card estimate-package-card">
+        <div class="card-body estimate-package-bar">
+          <div class="estimate-pkg-group">
+            <span class="estimate-pkg-label">Chọn nhanh gói đơn giá (VNĐ/m²):</span>
+            <div class="estimate-pkg-pills" id="estimatePackagePills"></div>
+          </div>
+          <div class="estimate-custom-price-wrap">
+            <label for="estimateBulkPriceInput" class="text-muted-sm" style="font-weight:700;">Đơn giá chung:</label>
+            <input type="number" id="estimateBulkPriceInput" class="estimate-num-input" step="100000" min="0" value="6500000" />
+            <button type="button" class="btn btn-outline btn-sm" id="applyBulkPriceBtn">Áp dụng cho tất cả dòng</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- BẢNG TÍNH DỰ TOÁN m² -->
+      <div class="toolbar-card">
+        <div class="toolbar-left">
+          <span class="text-muted-sm" style="font-weight:600;">
+            💡 Mẹo: Thay đổi trực tiếp Tên tầng, Diện tích (m²), Hệ số (%) hoặc Đơn giá ngay trên bảng — kết quả tự tính và đồng bộ tức thì lên Firestore.
+          </span>
+        </div>
+        <div class="toolbar-right">
+          <button type="button" class="btn btn-primary btn-sm" id="addEstimateRowBtn">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4v12M4 10h12"/></svg>
+            <span>Thêm phần / tầng</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="estimateTableContainer"></div>
+    </section>
+
     <!-- ========== TAB 2: KHO BẢN VẼ PDF ========== -->
     <section id="tab-pdfs" class="tab-panel">
       <div class="section-head-row">
@@ -263,7 +320,7 @@
       <div class="section-head-row">
         <div>
           <h2 class="section-title">Đồng Bộ Firestore (Spark Miễn Phí) &amp; Sao Lưu</h2>
-          <p class="section-desc">Đồng bộ thời gian thực số liệu, ảnh nghiệm thu nén nhẹ (&lt;150 KB) và link bản vẽ Google Drive trực tiếp qua Cloud Firestore — hoàn toàn miễn phí không cần Firebase Storage.</p>
+          <p class="section-desc">Đồng bộ thời gian thực số liệu, dự toán m², ảnh nghiệm thu sắc nét (1600px, JPEG 0.80, 1 document/ảnh) và link bản vẽ Google Drive trực tiếp qua Cloud Firestore — hoàn toàn miễn phí không cần Firebase Storage.</p>
         </div>
       </div>
 
@@ -335,6 +392,10 @@
     <button type="button" class="mobile-nav-btn active" data-tab="stages">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>
       <span>6 Giai đoạn</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="estimate">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="2.5" width="14" height="15" rx="2"/><path d="M6.5 6.5h7M6.5 10h2.5m2 0h2.5M6.5 13.5h2.5m2 0h2.5"/></svg>
+      <span>Dự toán m²</span>
     </button>
     <button type="button" class="mobile-nav-btn" data-tab="pdfs">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 2h6l4 4v11a1 1 0 01-1 1H6a1 1 0 01-1-1V3a1 1 0 011-1z"/><path d="M12 2v4h4M8 10h5M8 13h5"/></svg>
@@ -494,17 +555,34 @@
     </div>
   </div>
 
-  <!-- ================= MODAL 3: LIGHTBOX PHÓNG TO ẢNH ================= -->
+  <!-- ================= MODAL 3: LIGHTBOX XEM ẢNH CÓ ZOOM + BÀN TAY DI CHUYỂN (PAN) ================= -->
   <div class="modal-backdrop lightbox-backdrop" id="lightboxModal" role="dialog" aria-modal="true" aria-label="Xem ảnh phóng to">
-    <div class="lightbox-content">
-      <button type="button" class="lightbox-close" id="lightboxCloseBtn" aria-label="Đóng">&times;</button>
-      <img id="lightboxImg" src="" alt="Ảnh nghiệm thu" />
+    <div class="lightbox-shell">
+      <div class="lightbox-toolbar">
+        <div class="lightbox-tool-group">
+          <button type="button" class="pdf-ctrl-btn" id="lightboxZoomOutBtn" title="Thu nhỏ (-)">−</button>
+          <span class="pdf-zoom-label" id="lightboxZoomLabel">100%</span>
+          <button type="button" class="pdf-ctrl-btn" id="lightboxZoomInBtn" title="Phóng to (+)">+</button>
+          <button type="button" class="pdf-ctrl-btn text-btn" id="lightboxRotateLeftBtn" title="Xoay trái 90° (-90°)">⟲ Trái</button>
+          <button type="button" class="pdf-ctrl-btn text-btn" id="lightboxRotateRightBtn" title="Xoay phải 90° (+90°)">⟳ Phải</button>
+          <button type="button" class="pdf-ctrl-btn text-btn" id="lightboxResetBtn" title="Đặt lại kích thước, vị trí &amp; góc xoay gốc">Reset</button>
+        </div>
+        <span class="lightbox-pan-hint">✋ Lăn chuột / chụm 2 ngón để phóng to · Nhấn giữ kéo để soi mọi góc</span>
+        <div class="lightbox-tool-group">
+          <a id="lightboxDownloadBtn" class="pdf-ctrl-btn text-btn" download style="text-decoration:none;display:inline-flex;align-items:center;">⬇ Tải ảnh</a>
+          <button type="button" class="pdf-ctrl-btn close-btn" id="lightboxCloseBtn" aria-label="Đóng">✕</button>
+        </div>
+      </div>
+
+      <div class="lightbox-viewport" id="lightboxViewport">
+        <img id="lightboxImg" src="" alt="Ảnh nghiệm thu" draggable="false" />
+      </div>
+
       <div class="lightbox-caption-bar">
         <div>
           <strong id="lightboxDate"></strong>
           <p id="lightboxCaption"></p>
         </div>
-        <a id="lightboxDownloadBtn" class="btn btn-outline-light btn-sm" download>Tải ảnh</a>
       </div>
     </div>
   </div>
@@ -691,8 +769,10 @@
             <button type="button" class="pdf-ctrl-btn text-btn" id="pdfResetZoomBtn" title="Tỷ lệ 100%">100%</button>
           </div>
           <div class="pdf-ctrl-group">
-            <button type="button" class="pdf-ctrl-btn text-btn" id="pdfRotateBtn" title="Xoay 90 độ">↻ Xoay</button>
-            <button type="button" class="pdf-ctrl-btn text-btn" id="pdfOpenExternalBtn" title="Mở trên Google Drive" style="display:none;">↗ Drive</button>
+            <button type="button" class="pdf-ctrl-btn text-btn active" id="pdfHandToolBtn" title="Bật/tắt chế độ Bàn tay di chuyển (kéo để xem mọi góc bản vẽ)">✋ Bàn tay</button>
+            <button type="button" class="pdf-ctrl-btn text-btn" id="pdfRotateLeftBtn" title="Xoay trái 90° (-90°)">⟲ -90°</button>
+            <button type="button" class="pdf-ctrl-btn text-btn" id="pdfRotateRightBtn" title="Xoay phải 90° (+90°)">⟳ +90°</button>
+            <button type="button" class="pdf-ctrl-btn text-btn" id="pdfOpenExternalBtn" title="Mở bản vẽ trong tab mới của trình duyệt">↗ Mở tab mới</button>
             <button type="button" class="pdf-ctrl-btn text-btn" id="pdfFullscreenBtn" title="Toàn màn hình">⛶</button>
             <button type="button" class="pdf-ctrl-btn text-btn" id="pdfDownloadBtn" title="Tải file PDF về máy">⬇ Tải</button>
             <button type="button" class="pdf-ctrl-btn close-btn" id="pdfCloseBtn" title="Đóng (Esc)">✕</button>
@@ -719,12 +799,12 @@
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
   <!-- SCRIPTS (CHẠY ĐƯỢC TRÊN GITHUB PAGES, LOCALHOST VÀ FILE:// KHÔNG CẦN BUILD) -->
-  <script src="js/firebaseConfig.js"></script>
-  <script src="js/defaultData.js"></script>
-  <script src="js/db.js"></script>
-  <script src="js/cloudSync.js"></script>
-  <script src="js/charts.js"></script>
-  <script src="js/pdfViewer.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/firebaseConfig.js?v=20261215b"></script>
+  <script src="js/defaultData.js?v=20261215b"></script>
+  <script src="js/db.js?v=20261215b"></script>
+  <script src="js/cloudSync.js?v=20261215b"></script>
+  <script src="js/charts.js?v=20261215b"></script>
+  <script src="js/pdfViewer.js?v=20261215b"></script>
+  <script src="js/app.js?v=20261215b"></script>
 </body>
 </html>

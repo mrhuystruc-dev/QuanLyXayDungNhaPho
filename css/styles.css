@@ -2418,25 +2418,36 @@ body.modal-open {
 .pdf-viewer-stage {
   position: relative;
   flex: 1;
-  overflow: auto;
+  overflow: hidden;
   background: #334155;
   display: flex;
 }
 
 .pdf-canvas-wrap {
   width: 100%;
-  min-height: 100%;
+  height: 100%;
   padding: 18px;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
+  align-items: center;
+  overflow: hidden;
+  position: relative;
+  touch-action: none;
+}
+
+.pdf-canvas-wrap:not(.hand-tool-on) {
   overflow: auto;
+  align-items: flex-start;
+  touch-action: auto;
 }
 
 #pdfRenderCanvas {
   background: #FFFFFF;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
   border-radius: 4px;
+  transform-origin: center center;
+  will-change: transform;
+  flex-shrink: 0;
 }
 
 .pdf-fallback-wrap {
@@ -2916,4 +2927,367 @@ body.modal-open {
   background: #ECFDF5;
   color: #047857;
   border: 1px solid #A7F3D0;
+}
+
+/* ==================== ZOOM + PAN LIGHTBOX ==================== */
+.lightbox-shell {
+  width: 96vw;
+  height: 94vh;
+  max-width: 1360px;
+  display: flex;
+  flex-direction: column;
+  background: #0B1220;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid #1E293B;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+.lightbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: #0F172A;
+  border-bottom: 1px solid #1E293B;
+}
+
+.lightbox-tool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #1E293B;
+  padding: 3px 5px;
+  border-radius: 8px;
+  border: 1px solid #334155;
+}
+
+.lightbox-pan-hint {
+  font-size: 0.77rem;
+  color: #94A3B8;
+}
+
+.lightbox-viewport {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #020617;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.lightbox-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.lightbox-viewport img {
+  max-width: 92%;
+  max-height: 92%;
+  object-fit: contain;
+  transform-origin: center center;
+  transition: transform 0.06s ease-out;
+  will-change: transform;
+  pointer-events: none;
+  user-select: none;
+}
+
+.lightbox-shell .lightbox-caption-bar {
+  padding: 10px 16px;
+  background: #0F172A;
+  border-top: 1px solid #1E293B;
+  width: 100%;
+}
+
+/* ==================== PDF HAND TOOL & IFRAME PAN ==================== */
+.pdf-ctrl-btn.active {
+  background: #2563EB;
+  color: #FFFFFF;
+}
+
+.pdf-ctrl-btn.active:hover {
+  background: #1D4ED8;
+}
+
+.pdf-canvas-wrap.hand-tool-on {
+  cursor: grab;
+  user-select: none;
+}
+
+.pdf-canvas-wrap.is-panning,
+.pdf-iframe-scroller.is-panning {
+  cursor: grabbing !important;
+}
+
+.pdf-iframe-scroller {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  background: #1E293B;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+}
+
+.pdf-iframe-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  will-change: transform;
+  flex-shrink: 0;
+}
+
+.pdf-iframe-pan-overlay {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  cursor: grab;
+  background: transparent;
+  touch-action: none;
+}
+
+.pdf-iframe-pan-overlay.active {
+  display: block;
+}
+
+.pdf-iframe-scroller.is-panning .pdf-iframe-pan-overlay {
+  cursor: grabbing !important;
+}
+
+.pdf-iframe-stage.hand-blocked iframe {
+  pointer-events: none;
+}
+
+.pdf-pan-status-chip {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  background: rgba(15, 23, 42, 0.85);
+  color: #E2E8F0;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* ==================== DRAG & DROP REORDER + UP/DOWN ARROWS ==================== */
+.order-col-cell {
+  width: 64px;
+  white-space: nowrap;
+  vertical-align: middle !important;
+}
+
+.reorder-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 32px;
+  border-radius: 6px;
+  color: #64748B;
+  cursor: grab;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: -2px;
+  user-select: none;
+  touch-action: none;
+  transition: background 0.15s, color 0.15s;
+}
+
+.drag-handle:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.drag-handle.disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.order-arrows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.order-arrow-btn {
+  border: 1px solid var(--border);
+  background: #FFFFFF;
+  color: var(--text-muted);
+  width: 22px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 0.6rem;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.12s;
+}
+
+.order-arrow-btn:hover:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.order-arrow-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.sortable-ghost {
+  opacity: 0.45;
+  background: #DBEAFE !important;
+}
+
+.sortable-chosen {
+  box-shadow: 0 8px 24px rgba(15, 61, 94, 0.2);
+}
+
+/* ==================== TAB DỰ TOÁN SƠ BỘ (m²) ==================== */
+.estimate-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.estimate-package-card {
+  margin-bottom: 14px;
+}
+
+.estimate-package-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.estimate-pkg-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.estimate-pkg-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.estimate-pkg-pills {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.estimate-custom-price-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.estimate-input,
+.estimate-num-input {
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 0.85rem;
+  color: var(--text-main);
+  background: #FFFFFF;
+}
+
+.estimate-input {
+  width: 100%;
+  min-width: 180px;
+}
+
+.estimate-num-input {
+  width: 118px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.estimate-num-input.compact {
+  width: 82px;
+}
+
+.estimate-input:focus,
+.estimate-num-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(15, 61, 94, 0.12);
+}
+
+.estimate-table {
+  min-width: 780px;
+}
+
+.kpi-sync-reset-btn {
+  border: 1px solid var(--border-strong);
+  background: #FFFFFF;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.kpi-sync-reset-btn:hover {
+  background: var(--primary-soft);
+}
+
+@media (max-width: 960px) {
+  .estimate-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lightbox-pan-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .lightbox-shell {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+  }
+  .estimate-kpi-grid {
+    grid-template-columns: 1fr;
+  }
 }

@@ -116,12 +116,12 @@
     state.activePhotoObjectUrls = [];
   }
 
-  // Nén ảnh bằng Canvas trên trình duyệt: chiều rộng tối đa 900px, JPEG 0.65 -> Base64 dưới 150 KB để lưu mượt trong Firestore
+  // Nén ảnh bằng Canvas trên trình duyệt: chiều rộng tối đa 1600px, JPEG 0.80 (soi rõ cốt thép/kỹ thuật, luôn < 1MB/doc Firestore)
   function compressImageFile(file) {
     const cfg = (window.APP_CONFIG && window.APP_CONFIG.imageCompression) || {};
-    const maxWidth = cfg.maxWidth || 900;
-    const baseQuality = cfg.quality || 0.65;
-    const maxBytes = cfg.maxBytes || 150 * 1024;
+    const maxWidth = cfg.maxWidth || 1600;
+    const baseQuality = cfg.quality || 0.80;
+    const maxBytes = cfg.maxBytes || 680 * 1024;
 
     return new Promise((resolve, reject) => {
       if (!file || !file.type.startsWith('image/')) {
@@ -153,21 +153,21 @@
             return { dataUrl, size: approxBytes, mimeType: 'image/jpeg', width: w, height: h };
           };
 
-          // Bước 1: đúng thông số chuẩn 900px, JPEG 0.65
+          // Bước 1: đúng thông số độ nét cao 1600px, JPEG 0.80
           let result = renderToBase64(targetW, targetH, baseQuality);
 
-          // Nếu ảnh chi tiết phức tạp vẫn > 150 KB, hạ nhẹ chất lượng / kích thước để luôn đảm bảo < 150 KB
+          // Chỉ giảm nhẹ nếu ảnh quá phức tạp vượt ngưỡng an toàn 1 MB/document của Firestore
           let q = baseQuality;
           let scaleFactor = 1.0;
           let attempts = 0;
           while (result.size > maxBytes && attempts < 5) {
             attempts++;
-            if (q > 0.45) {
-              q = +(q - 0.1).toFixed(2);
+            if (q > 0.55) {
+              q = +(q - 0.08).toFixed(2);
             } else {
-              scaleFactor *= 0.85;
-              targetW = Math.max(480, Math.round(targetW * scaleFactor));
-              targetH = Math.max(360, Math.round(targetH * scaleFactor));
+              scaleFactor *= 0.88;
+              targetW = Math.max(900, Math.round(targetW * scaleFactor));
+              targetH = Math.max(600, Math.round(targetH * scaleFactor));
             }
             result = renderToBase64(targetW, targetH, q);
           }
@@ -269,6 +269,7 @@
     renderStageStepper();
     renderActiveStage();
     renderItemsList();
+    renderEstimateTab();
     renderPdfRepository();
     if (state.activeTab === 'backup') {
       renderStorageStats();
@@ -301,24 +302,38 @@
     const kpiGrid = document.getElementById('dashboardKpiGrid');
     if (!kpiGrid) return;
 
-    const isOver = totals.diff > 0;
-    const isSaved = totals.diff < 0;
+    const useSyncedBudget =
+      !!(state.project?.useSyncedEstimateBudget && Number(state.project?.syncedEstimateBudget) > 0);
+    const activeBudget = useSyncedBudget
+      ? Number(state.project.syncedEstimateBudget)
+      : totals.estimated;
+    const budgetDiff = totals.actual - activeBudget;
+
+    const isOver = budgetDiff > 0;
+    const isSaved = budgetDiff < 0;
     const diffPct =
-      totals.estimated > 0 ? Math.abs((totals.diff / totals.estimated) * 100).toFixed(1) : '0.0';
+      activeBudget > 0 ? Math.abs((budgetDiff / activeBudget) * 100).toFixed(1) : '0.0';
 
     let diffPillHtml = `<span class="kpi-pill neutral">Khớp dự kiến</span>`;
     if (isOver) {
-      diffPillHtml = `<span class="kpi-pill over">▲ Vượt ${window.CostCharts.formatCompactVnd(totals.diff)} (+${diffPct}%)</span>`;
+      diffPillHtml = `<span class="kpi-pill over">▲ Vượt ${window.CostCharts.formatCompactVnd(budgetDiff)} (+${diffPct}%)</span>`;
     } else if (isSaved) {
-      diffPillHtml = `<span class="kpi-pill saved">▼ Tiết kiệm ${window.CostCharts.formatCompactVnd(Math.abs(totals.diff))} (-${diffPct}%)</span>`;
+      diffPillHtml = `<span class="kpi-pill saved">▼ Tiết kiệm ${window.CostCharts.formatCompactVnd(Math.abs(budgetDiff))} (-${diffPct}%)</span>`;
     }
 
     kpiGrid.innerHTML = `
       <div class="kpi-card" style="--kpi-accent:#0F3D5E;">
-        <div class="kpi-label">Tổng ngân sách dự kiến</div>
-        <div class="kpi-value">${formatVnd(totals.estimated)}</div>
+        <div class="kpi-label">
+          <span>${useSyncedBudget ? 'Ngân sách dự kiến (Mốc m²)' : 'Tổng ngân sách dự kiến'}</span>
+          ${useSyncedBudget ? '<button type="button" class="kpi-sync-reset-btn" id="revertDetailedBudgetBtn" title="Chuyển về tính theo tổng chi tiết 6 giai đoạn">Dùng 6 GĐ</button>' : ''}
+        </div>
+        <div class="kpi-value">${formatVnd(activeBudget)}</div>
         <div class="kpi-foot">
-          <span>6 giai đoạn · ${totals.itemCount} hạng mục</span>
+          ${
+            useSyncedBudget
+              ? `<span>Tổng chi tiết 6 GĐ: <strong>${window.CostCharts.formatCompactVnd(totals.estimated)}</strong></span>`
+              : `<span>6 giai đoạn · ${totals.itemCount} hạng mục</span>`
+          }
         </div>
       </div>
 
@@ -364,6 +379,14 @@
         </div>
       </div>
     `;
+
+    document.getElementById('revertDetailedBudgetBtn')?.addEventListener('click', async () => {
+      state.project.useSyncedEstimateBudget = false;
+      await window.DataService.saveProject(state.project);
+      renderDashboard();
+      renderEstimateTab();
+      showToast('Đã chuyển ngân sách dự kiến về tổng chi tiết 6 giai đoạn.', 'info');
+    });
 
     // Vẽ 2 biểu đồ
     const chartsWrap = document.getElementById('dashboardChartsWrap');
@@ -701,9 +724,16 @@
 
     const stageMap = new Map(state.stages.map((s) => [s.id, s]));
     const pdfMap = new Map(state.pdfs.map((p) => [p.id, p]));
+    const canReorder =
+      state.activeStageId !== 'all' &&
+      !(state.itemSearch || '').trim() &&
+      state.itemStatusFilter === 'all';
+
+    const copyIconSvg =
+      '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M5 13H4a1.5 1.5 0 01-1.5-1.5V4A1.5 1.5 0 014 2.5h7.5A1.5 1.5 0 0113 4v1"/></svg>';
 
     const tableRowsHtml = filtered
-      .map((it) => {
+      .map((it, idx) => {
         const est = Number(it.estimatedCost) || 0;
         const act = Number(it.actualCost) || 0;
         const paid = Number(it.paidAmount) || 0;
@@ -727,7 +757,19 @@
           .join('');
 
         return `
-          <tr class="${isOver ? 'row-over-budget' : ''}">
+          <tr class="${isOver ? 'row-over-budget' : ''}" data-item-id="${it.id}">
+            <td class="order-col-cell">
+              <div class="reorder-controls">
+                <span
+                  class="drag-handle ${canReorder ? '' : 'disabled'}"
+                  title="${canReorder ? 'Nhấn giữ kéo thả để đổi thứ tự hạng mục' : 'Chọn 1 giai đoạn và xóa bộ lọc để kéo thả sắp xếp'}"
+                >⋮⋮</span>
+                <div class="order-arrows">
+                  <button type="button" class="order-arrow-btn" data-move-up="${it.id}" ${!canReorder || idx === 0 ? 'disabled' : ''} title="Di chuyển lên">▲</button>
+                  <button type="button" class="order-arrow-btn" data-move-down="${it.id}" ${!canReorder || idx === filtered.length - 1 ? 'disabled' : ''} title="Di chuyển xuống">▼</button>
+                </div>
+              </div>
+            </td>
             <td class="item-title-cell">
               <div class="item-name-text">
                 ${
@@ -768,6 +810,9 @@
             </td>
             <td>
               <div class="row-actions">
+                <button type="button" class="btn-icon" data-copy-item="${it.id}" title="Sao chép hạng mục" aria-label="Sao chép">
+                  ${copyIconSvg}
+                </button>
                 <button type="button" class="btn-icon" data-edit-item="${it.id}" title="Sửa hạng mục" aria-label="Sửa">
                   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14.5 3.5l2 2L6 16H4v-2L14.5 3.5z"/></svg>
                 </button>
@@ -782,7 +827,7 @@
       .join('');
 
     const mobileCardsHtml = filtered
-      .map((it) => {
+      .map((it, idx) => {
         const est = Number(it.estimatedCost) || 0;
         const act = Number(it.actualCost) || 0;
         const paid = Number(it.paidAmount) || 0;
@@ -794,22 +839,34 @@
         const linkedPdfs = (it.linkedPdfIds || []).map((id) => pdfMap.get(id)).filter(Boolean);
 
         return `
-          <div class="mobile-item-card ${isOver ? 'over-budget' : ''}">
+          <div class="mobile-item-card ${isOver ? 'over-budget' : ''}" data-item-id="${it.id}">
             <div class="mobile-card-head">
-              <div>
-                <div class="item-name-text">
-                  ${
-                    state.activeStageId === 'all' && stageObj
-                      ? `<span class="item-stage-tag-inline" style="background:${stageObj.color}">${escapeHtml(stageObj.code)}</span>`
-                      : ''
-                  }
-                  ${escapeHtml(it.name)}
+              <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;">
+                <div class="reorder-controls">
+                  <span class="drag-handle ${canReorder ? '' : 'disabled'}" title="Kéo thả đổi thứ tự">⋮⋮</span>
+                  <div class="order-arrows">
+                    <button type="button" class="order-arrow-btn" data-move-up="${it.id}" ${!canReorder || idx === 0 ? 'disabled' : ''} title="Lên">▲</button>
+                    <button type="button" class="order-arrow-btn" data-move-down="${it.id}" ${!canReorder || idx === filtered.length - 1 ? 'disabled' : ''} title="Xuống">▼</button>
+                  </div>
                 </div>
-                <div class="text-muted-sm" style="margin-top:3px;">
-                  KL: <strong>${formatNumber(it.quantity)} ${escapeHtml(it.unit || '')}</strong>
+                <div style="min-width:0;">
+                  <div class="item-name-text">
+                    ${
+                      state.activeStageId === 'all' && stageObj
+                        ? `<span class="item-stage-tag-inline" style="background:${stageObj.color}">${escapeHtml(stageObj.code)}</span>`
+                        : ''
+                    }
+                    ${escapeHtml(it.name)}
+                  </div>
+                  <div class="text-muted-sm" style="margin-top:3px;">
+                    KL: <strong>${formatNumber(it.quantity)} ${escapeHtml(it.unit || '')}</strong>
+                  </div>
                 </div>
               </div>
               <div class="row-actions">
+                <button type="button" class="btn-icon" data-copy-item="${it.id}" title="Sao chép hạng mục" aria-label="Sao chép">
+                  ${copyIconSvg}
+                </button>
                 <button type="button" class="btn-icon" data-edit-item="${it.id}" aria-label="Sửa">
                   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14.5 3.5l2 2L6 16H4v-2L14.5 3.5z"/></svg>
                 </button>
@@ -875,12 +932,15 @@
       })
       .join('');
 
+    destroySortableInstances();
+
     container.innerHTML = `
       <div class="table-card">
         <div class="table-scroll">
           <table class="cost-table">
             <thead>
               <tr>
+                <th style="width:64px;">STT</th>
                 <th>Tên hạng mục &amp; Lưu ý kỹ thuật</th>
                 <th>ĐVT / KL</th>
                 <th class="num-col">Chi phí dự kiến</th>
@@ -892,12 +952,12 @@
                 <th>Thao tác</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody id="itemsTableBody">
               ${tableRowsHtml}
             </tbody>
             <tfoot>
               <tr>
-                <td colspan="2">TỔNG CỘNG (${filtered.length} hạng mục)</td>
+                <td colspan="3">TỔNG CỘNG (${filtered.length} hạng mục)</td>
                 <td class="num-col">${formatVnd(sumEst)}</td>
                 <td class="num-col ${sumAct > sumEst ? 'text-danger' : ''}">${formatVnd(sumAct)}</td>
                 <td class="num-col">${formatVnd(sumPaid)}</td>
@@ -910,7 +970,7 @@
         </div>
       </div>
 
-      <div class="mobile-items-list">
+      <div class="mobile-items-list" id="mobileItemsList">
         ${mobileCardsHtml}
       </div>
     `;
@@ -925,6 +985,12 @@
     container.querySelectorAll('[data-photos-item]').forEach((btn) => {
       btn.addEventListener('click', () => {
         openPhotosModal(btn.getAttribute('data-photos-item'));
+      });
+    });
+
+    container.querySelectorAll('[data-copy-item]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        duplicateItem(btn.getAttribute('data-copy-item'));
       });
     });
 
@@ -945,6 +1011,144 @@
         openPdfById(btn.getAttribute('data-open-pdf-id'));
       });
     });
+
+    container.querySelectorAll('[data-move-up]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        moveItemOrder(btn.getAttribute('data-move-up'), -1);
+      });
+    });
+
+    container.querySelectorAll('[data-move-down]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        moveItemOrder(btn.getAttribute('data-move-down'), 1);
+      });
+    });
+
+    // Kích hoạt kéo thả sắp xếp SortableJS (trên cả chuột máy tính và cảm ứng điện thoại)
+    if (canReorder && typeof window.Sortable !== 'undefined') {
+      initSortableForItems(state.activeStageId);
+    }
+  }
+
+  let sortableDesktop = null;
+  let sortableMobile = null;
+
+  function destroySortableInstances() {
+    if (sortableDesktop) {
+      try { sortableDesktop.destroy(); } catch (_) {}
+      sortableDesktop = null;
+    }
+    if (sortableMobile) {
+      try { sortableMobile.destroy(); } catch (_) {}
+      sortableMobile = null;
+    }
+  }
+
+  function initSortableForItems(stageId) {
+    const tbody = document.getElementById('itemsTableBody');
+    const mobileList = document.getElementById('mobileItemsList');
+
+    const handleEnd = async (containerEl, selector) => {
+      const orderedIds = Array.from(containerEl.querySelectorAll(selector)).map((el) =>
+        el.getAttribute('data-item-id')
+      );
+      await reorderStageItems(stageId, orderedIds);
+    };
+
+    if (tbody) {
+      sortableDesktop = new window.Sortable(tbody, {
+        handle: '.drag-handle',
+        animation: 180,
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        onEnd: () => handleEnd(tbody, 'tr[data-item-id]')
+      });
+    }
+
+    if (mobileList) {
+      sortableMobile = new window.Sortable(mobileList, {
+        handle: '.drag-handle',
+        animation: 180,
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        onEnd: () => handleEnd(mobileList, '.mobile-item-card[data-item-id]')
+      });
+    }
+  }
+
+  async function reorderStageItems(stageId, orderedIds) {
+    const stageItems = state.items.filter((i) => i.stageId === stageId);
+    const byId = new Map(stageItems.map((i) => [i.id, i]));
+    const updated = [];
+
+    orderedIds.forEach((id, idx) => {
+      const item = byId.get(id);
+      if (item) {
+        item.order = idx + 1;
+        updated.push(item);
+      }
+    });
+
+    state.items.sort((a, b) => (a.order || 0) - (b.order || 0));
+    await window.DataService.saveItemsBatch(updated);
+    renderItemsList();
+    showToast('Đã lưu thứ tự hạng mục mới & đồng bộ lên Firestore.', 'success');
+  }
+
+  async function moveItemOrder(itemId, delta) {
+    const target = state.items.find((i) => i.id === itemId);
+    if (!target) return;
+    const stageItems = state.items
+      .filter((i) => i.stageId === target.stageId)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+    const idx = stageItems.findIndex((i) => i.id === itemId);
+    const swapIdx = idx + delta;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= stageItems.length) return;
+
+    const ids = stageItems.map((i) => i.id);
+    const [moved] = ids.splice(idx, 1);
+    ids.splice(swapIdx, 0, moved);
+    await reorderStageItems(target.stageId, ids);
+  }
+
+  // ==================== SAO CHÉP (COPY / DUPLICATE) HẠNG MỤC ====================
+  async function duplicateItem(itemId) {
+    const src = state.items.find((i) => i.id === itemId);
+    if (!src) return;
+
+    const stageItems = state.items
+      .filter((i) => i.stageId === src.stageId)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const srcIdx = stageItems.findIndex((i) => i.id === itemId);
+
+    const copyRecord = {
+      id: generateId('item'),
+      stageId: src.stageId,
+      order: (src.order || srcIdx + 1) + 1,
+      name: `${src.name} (Bản sao)`,
+      unit: src.unit || 'Gói',
+      quantity: Number(src.quantity) || 0,
+      unitPrice: Number(src.unitPrice) || 0,
+      estimatedCost: Number(src.estimatedCost) || 0,
+      actualCost: 0,
+      paidAmount: 0,
+      status: 'not_started',
+      technicalNote: src.technicalNote || '',
+      linkedPdfIds: Array.isArray(src.linkedPdfIds) ? [...src.linkedPdfIds] : []
+    };
+
+    stageItems.splice(srcIdx + 1, 0, copyRecord);
+    stageItems.forEach((it, i) => {
+      it.order = i + 1;
+    });
+
+    state.items.push(copyRecord);
+    state.items.sort((a, b) => (a.order || 0) - (b.order || 0));
+
+    await window.DataService.saveItemsBatch(stageItems);
+    renderAll();
+    showToast(`Đã sao chép "${src.name}" ngay bên dưới!`, 'success');
   }
 
   // ==================== CRUD HẠNG MỤC ====================
@@ -1309,7 +1513,7 @@
         setPhotoUploadProgress(
           true,
           Math.round(((i + 0.2) / files.length) * 100),
-          `Đang nén ảnh ${i + 1}/${files.length} (tối đa 900px, JPEG 0.65, <150 KB)...`
+          `Đang nén ảnh chất lượng cao ${i + 1}/${files.length} (1600px, JPEG 0.80)...`
         );
         const compressed = await compressImageFile(file);
         const photoMeta = {
@@ -1346,8 +1550,8 @@
         renderItemsList();
         showToast(
           isCloud
-            ? `Đã nén nhẹ (<150 KB) và đồng bộ ${addedCount} ảnh lên Firestore!`
-            : `Đã nén nhẹ (<150 KB) và lưu ${addedCount} ảnh nghiệm thu.`,
+            ? `Đã tối ưu (1600px, JPEG 0.80) và đồng bộ ${addedCount} ảnh lên Firestore!`
+            : `Đã tối ưu (1600px, JPEG 0.80) và lưu ${addedCount} ảnh nghiệm thu.`,
           'success'
         );
       }
@@ -1359,7 +1563,173 @@
     }
   }
 
+  // ==================== LIGHTBOX XEM ẢNH CÓ ZOOM + XOAY 90° + BÀN TAY DI CHUYỂN + PINCH ====================
+  const lbState = {
+    scale: 1,
+    x: 0,
+    y: 0,
+    rotation: 0,
+    isDragging: false,
+    dragStartX: 0,
+    dragStartY: 0,
+    pinchStartDist: 0,
+    pinchStartScale: 1,
+    initialized: false
+  };
+
+  function applyLightboxTransform() {
+    const img = document.getElementById('lightboxImg');
+    const lbl = document.getElementById('lightboxZoomLabel');
+    if (img) {
+      // Đặt translate ngoài cùng (bên trái) để kéo chuột/ngón tay luôn khớp hướng màn hình ngay cả khi đã xoay 90°/180°/270°
+      img.style.transform = `translate(${Math.round(lbState.x)}px, ${Math.round(lbState.y)}px) scale(${lbState.scale}) rotate(${lbState.rotation}deg)`;
+    }
+    if (lbl) {
+      const rotStr = lbState.rotation !== 0 ? ` · ${lbState.rotation}°` : '';
+      lbl.textContent = `${Math.round(lbState.scale * 100)}%${rotStr}`;
+    }
+  }
+
+  function resetLightboxTransform() {
+    lbState.scale = 1;
+    lbState.x = 0;
+    lbState.y = 0;
+    lbState.rotation = 0;
+    applyLightboxTransform();
+  }
+
+  function rotateLightboxBy(deltaDeg) {
+    lbState.rotation = (lbState.rotation + deltaDeg + 360) % 360;
+    applyLightboxTransform();
+  }
+
+  function setLightboxScale(nextScale) {
+    lbState.scale = Math.min(5, Math.max(0.5, +nextScale.toFixed(2)));
+    if (lbState.scale <= 1) {
+      lbState.x = 0;
+      lbState.y = 0;
+    }
+    applyLightboxTransform();
+  }
+
+  function initLightboxZoomPan() {
+    if (lbState.initialized) return;
+    lbState.initialized = true;
+
+    const viewport = document.getElementById('lightboxViewport');
+    if (!viewport) return;
+
+    document.getElementById('lightboxZoomInBtn')?.addEventListener('click', () => {
+      setLightboxScale(lbState.scale + 0.35);
+    });
+    document.getElementById('lightboxZoomOutBtn')?.addEventListener('click', () => {
+      setLightboxScale(lbState.scale - 0.35);
+    });
+    document.getElementById('lightboxRotateLeftBtn')?.addEventListener('click', () => {
+      rotateLightboxBy(-90);
+    });
+    document.getElementById('lightboxRotateRightBtn')?.addEventListener('click', () => {
+      rotateLightboxBy(90);
+    });
+    document.getElementById('lightboxResetBtn')?.addEventListener('click', resetLightboxTransform);
+
+    document.addEventListener('keydown', (e) => {
+      const modal = document.getElementById('lightboxModal');
+      if (!modal || !modal.classList.contains('open')) return;
+      if (e.key === 'Escape') closeModal('lightboxModal');
+      else if (e.key === '+' || e.key === '=') setLightboxScale(lbState.scale + 0.35);
+      else if (e.key === '-') setLightboxScale(lbState.scale - 0.35);
+      else if (e.key === '[') rotateLightboxBy(-90);
+      else if (e.key === ']') rotateLightboxBy(90);
+      else if (e.key === '0') resetLightboxTransform();
+    });
+
+    // Zoom bằng lăn chuột giữa
+    viewport.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.25 : -0.25;
+        setLightboxScale(lbState.scale + delta);
+      },
+      { passive: false }
+    );
+
+    // Nhấp đúp để phóng to nhanh / đặt lại gốc
+    viewport.addEventListener('dblclick', () => {
+      if (lbState.scale > 1.2) resetLightboxTransform();
+      else setLightboxScale(2.4);
+    });
+
+    // Kéo di chuyển bằng chuột trái (Drag to Pan)
+    viewport.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      lbState.isDragging = true;
+      lbState.dragStartX = e.clientX - lbState.x;
+      lbState.dragStartY = e.clientY - lbState.y;
+      viewport.classList.add('is-panning');
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!lbState.isDragging) return;
+      lbState.x = e.clientX - lbState.dragStartX;
+      lbState.y = e.clientY - lbState.dragStartY;
+      applyLightboxTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!lbState.isDragging) return;
+      lbState.isDragging = false;
+      viewport.classList.remove('is-panning');
+    });
+
+    // Cảm ứng điện thoại: 1 ngón kéo di chuyển + 2 ngón chụm phóng to/thu nhỏ (Pinch-to-Zoom)
+    const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    viewport.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length === 1) {
+          lbState.isDragging = true;
+          lbState.dragStartX = e.touches[0].clientX - lbState.x;
+          lbState.dragStartY = e.touches[0].clientY - lbState.y;
+          viewport.classList.add('is-panning');
+        } else if (e.touches.length === 2) {
+          lbState.isDragging = false;
+          lbState.pinchStartDist = getTouchDist(e.touches[0], e.touches[1]);
+          lbState.pinchStartScale = lbState.scale;
+        }
+      },
+      { passive: true }
+    );
+
+    viewport.addEventListener(
+      'touchmove',
+      (e) => {
+        if (e.touches.length === 1 && lbState.isDragging) {
+          e.preventDefault();
+          lbState.x = e.touches[0].clientX - lbState.dragStartX;
+          lbState.y = e.touches[0].clientY - lbState.dragStartY;
+          applyLightboxTransform();
+        } else if (e.touches.length === 2 && lbState.pinchStartDist > 0) {
+          e.preventDefault();
+          const dist = getTouchDist(e.touches[0], e.touches[1]);
+          setLightboxScale(lbState.pinchStartScale * (dist / lbState.pinchStartDist));
+        }
+      },
+      { passive: false }
+    );
+
+    viewport.addEventListener('touchend', () => {
+      lbState.isDragging = false;
+      lbState.pinchStartDist = 0;
+      viewport.classList.remove('is-panning');
+    });
+  }
+
   function openLightbox(photoRecord, objectUrl) {
+    initLightboxZoomPan();
     const img = document.getElementById('lightboxImg');
     const dateEl = document.getElementById('lightboxDate');
     const capEl = document.getElementById('lightboxCaption');
@@ -1372,7 +1742,427 @@
     dlBtn.target = photoRecord.downloadUrl ? '_blank' : '';
     dlBtn.rel = 'noopener noreferrer';
     dlBtn.download = photoRecord.fileName || 'anh_nghiem_thu.jpg';
+    resetLightboxTransform();
     openModal('lightboxModal');
+  }
+
+  // ==================== TAB MỚI: DỰ TOÁN SƠ BỘ (m²) ====================
+  let estimateSaveTimer = null;
+
+  function getRoughEstimate() {
+    if (!state.project) {
+      state.project = JSON.parse(JSON.stringify(window.DEFAULT_PROJECT));
+    }
+    if (!state.project.roughEstimate || !Array.isArray(state.project.roughEstimate.rows)) {
+      state.project.roughEstimate = JSON.parse(JSON.stringify(window.DEFAULT_ROUGH_ESTIMATE));
+    }
+    return state.project.roughEstimate;
+  }
+
+  function computeRoughEstimateTotals(est) {
+    let rawArea = 0;
+    let convertedArea = 0;
+    let totalBudget = 0;
+    (est.rows || []).forEach((r) => {
+      const area = Number(r.area) || 0;
+      const factor = Number(r.factor) || 0;
+      const unitPrice = Number(r.unitPrice) || 0;
+      const conv = (area * factor) / 100;
+      rawArea += area;
+      convertedArea += conv;
+      totalBudget += conv * unitPrice;
+    });
+    const avgUnitPrice = convertedArea > 0 ? totalBudget / convertedArea : 0;
+    return { rawArea, convertedArea, totalBudget, avgUnitPrice };
+  }
+
+  function scheduleSaveRoughEstimate(immediate = false) {
+    if (estimateSaveTimer) clearTimeout(estimateSaveTimer);
+    const doSave = async () => {
+      if (!state.project) return;
+      await window.DataService.saveProject(state.project);
+    };
+    if (immediate) {
+      doSave();
+    } else {
+      estimateSaveTimer = setTimeout(doSave, 450);
+    }
+  }
+
+  function renderEstimateTab() {
+    const kpiGrid = document.getElementById('estimateKpiGrid');
+    const pkgPills = document.getElementById('estimatePackagePills');
+    const bulkInput = document.getElementById('estimateBulkPriceInput');
+    const tableWrap = document.getElementById('estimateTableContainer');
+    if (!kpiGrid || !tableWrap) return;
+
+    const est = getRoughEstimate();
+    const sums = computeRoughEstimateTotals(est);
+    const isSynced = !!(state.project?.useSyncedEstimateBudget && state.project?.syncedEstimateBudget);
+
+    kpiGrid.innerHTML = `
+      <div class="kpi-card" style="--kpi-accent:#0F3D5E;">
+        <div class="kpi-label">Tổng diện tích sàn gốc</div>
+        <div class="kpi-value">${formatNumber(sums.rawArea)} m²</div>
+        <div class="kpi-foot"><span>${est.rows.length} phần / tầng xây dựng</span></div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent:#2563EB;">
+        <div class="kpi-label">Tổng diện tích quy đổi</div>
+        <div class="kpi-value">${formatNumber(sums.convertedArea)} m²</div>
+        <div class="kpi-foot"><span>= ∑ (Diện tích × Hệ số %)</span></div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent:#0891B2;">
+        <div class="kpi-label">Đơn giá bình quân</div>
+        <div class="kpi-value">${formatVnd(sums.avgUnitPrice)}</div>
+        <div class="kpi-foot"><span>VNĐ / m² xây dựng quy đổi</span></div>
+      </div>
+
+      <div class="kpi-card" style="--kpi-accent:#059669;">
+        <div class="kpi-label">
+          <span>Tổng ngân sách sơ bộ dự kiến</span>
+          ${isSynced ? '<span class="kpi-pill saved">✓ Đã đồng bộ</span>' : ''}
+        </div>
+        <div class="kpi-value" style="color:var(--primary);">${formatVnd(sums.totalBudget)}</div>
+        <div class="kpi-foot"><span>Mốc ngân sách tham chiếu ban đầu</span></div>
+      </div>
+    `;
+
+    if (pkgPills) {
+      const packages = window.ESTIMATE_PACKAGES || [];
+      pkgPills.innerHTML = packages
+        .map(
+          (pkg) => `
+          <button type="button" class="cat-pill ${est.packageKey === pkg.key ? 'active' : ''}" data-est-pkg="${pkg.key}">
+            ${escapeHtml(pkg.label)} (${window.CostCharts.formatCompactVnd(pkg.unitPrice)}/m²)
+          </button>
+        `
+        )
+        .join('');
+
+      pkgPills.querySelectorAll('[data-est-pkg]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.getAttribute('data-est-pkg');
+          const pkg = packages.find((p) => p.key === key);
+          if (!pkg) return;
+          est.packageKey = pkg.key;
+          est.defaultUnitPrice = pkg.unitPrice;
+          est.rows.forEach((r) => {
+            r.unitPrice = pkg.unitPrice;
+          });
+          if (bulkInput) bulkInput.value = pkg.unitPrice;
+          renderEstimateTab();
+          scheduleSaveRoughEstimate(true);
+          showToast(`Đã áp dụng ${pkg.label} (${formatVnd(pkg.unitPrice)}/m²).`, 'success');
+        });
+      });
+    }
+
+    if (bulkInput && document.activeElement !== bulkInput) {
+      bulkInput.value = est.defaultUnitPrice || 6500000;
+    }
+
+    const copyIconSvg =
+      '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="7" width="9" height="10" rx="1.5"/><path d="M5 13H4a1.5 1.5 0 01-1.5-1.5V4A1.5 1.5 0 014 2.5h7.5A1.5 1.5 0 0113 4v1"/></svg>';
+
+    const rowsHtml = est.rows
+      .map((row, idx) => {
+        const area = Number(row.area) || 0;
+        const factor = Number(row.factor) || 0;
+        const unitPrice = Number(row.unitPrice) || 0;
+        const convArea = (area * factor) / 100;
+        const amount = convArea * unitPrice;
+
+        return `
+          <tr data-est-row-id="${row.id}">
+            <td class="order-col-cell">
+              <div class="reorder-controls">
+                <span class="drag-handle" title="Nhấn giữ kéo thả để đổi thứ tự phần / tầng">⋮⋮</span>
+                <div class="order-arrows">
+                  <button type="button" class="order-arrow-btn" data-est-move-up="${row.id}" ${idx === 0 ? 'disabled' : ''} title="Di chuyển lên">▲</button>
+                  <button type="button" class="order-arrow-btn" data-est-move-down="${row.id}" ${idx === est.rows.length - 1 ? 'disabled' : ''} title="Di chuyển xuống">▼</button>
+                </div>
+              </div>
+            </td>
+            <td>
+              <input type="text" class="estimate-input" data-est-field="name" value="${escapeHtml(row.name)}" placeholder="VD: Móng, Tầng trệt, Lầu 1..." />
+            </td>
+            <td class="num-col">
+              <input type="number" class="estimate-num-input compact" data-est-field="area" step="any" min="0" value="${area}" />
+            </td>
+            <td class="num-col">
+              <input type="number" class="estimate-num-input compact" data-est-field="factor" step="5" min="0" max="200" value="${factor}" />
+            </td>
+            <td class="num-col">
+              <strong data-est-calc-area="${row.id}">${formatNumber(convArea)} m²</strong>
+            </td>
+            <td class="num-col">
+              <input type="number" class="estimate-num-input" data-est-field="unitPrice" step="100000" min="0" value="${unitPrice}" />
+            </td>
+            <td class="num-col">
+              <strong style="color:var(--primary);" data-est-calc-amount="${row.id}">${formatVnd(amount)}</strong>
+            </td>
+            <td>
+              <div class="row-actions">
+                <button type="button" class="btn-icon" data-copy-est-row="${row.id}" title="Sao chép phần / tầng" aria-label="Sao chép">
+                  ${copyIconSvg}
+                </button>
+                <button type="button" class="btn-icon danger" data-del-est-row="${row.id}" title="Xóa dòng" aria-label="Xóa dòng">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h12M8 6V4h4v2m-6 0v10a1 1 0 001 1h6a1 1 0 001-1V6"/></svg>
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const mobileCardsHtml = est.rows
+      .map((row, idx) => {
+        const area = Number(row.area) || 0;
+        const factor = Number(row.factor) || 0;
+        const unitPrice = Number(row.unitPrice) || 0;
+        const convArea = (area * factor) / 100;
+        const amount = convArea * unitPrice;
+
+        return `
+          <div class="mobile-item-card" data-est-row-id="${row.id}">
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+              <div class="reorder-controls">
+                <span class="drag-handle" title="Kéo thả đổi thứ tự">⋮⋮</span>
+                <div class="order-arrows">
+                  <button type="button" class="order-arrow-btn" data-est-move-up="${row.id}" ${idx === 0 ? 'disabled' : ''} title="Lên">▲</button>
+                  <button type="button" class="order-arrow-btn" data-est-move-down="${row.id}" ${idx === est.rows.length - 1 ? 'disabled' : ''} title="Xuống">▼</button>
+                </div>
+              </div>
+              <input type="text" class="estimate-input" style="min-width:0;flex:1;" data-est-field="name" value="${escapeHtml(row.name)}" />
+              <div class="row-actions">
+                <button type="button" class="btn-icon" data-copy-est-row="${row.id}" title="Sao chép" aria-label="Sao chép">
+                  ${copyIconSvg}
+                </button>
+                <button type="button" class="btn-icon danger" data-del-est-row="${row.id}" aria-label="Xóa">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h12M8 6V4h4v2m-6 0v10a1 1 0 001 1h6a1 1 0 001-1V6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="mobile-cost-grid">
+              <div class="mobile-cost-cell">
+                <span>Diện tích sàn (m²)</span>
+                <input type="number" class="estimate-num-input compact" style="width:100%;" data-est-field="area" step="any" min="0" value="${area}" />
+              </div>
+              <div class="mobile-cost-cell">
+                <span>Hệ số quy đổi (%)</span>
+                <input type="number" class="estimate-num-input compact" style="width:100%;" data-est-field="factor" step="5" min="0" max="200" value="${factor}" />
+              </div>
+              <div class="mobile-cost-cell">
+                <span>Đơn giá (VNĐ/m²)</span>
+                <input type="number" class="estimate-num-input" style="width:100%;" data-est-field="unitPrice" step="100000" min="0" value="${unitPrice}" />
+              </div>
+              <div class="mobile-cost-cell">
+                <span>DT quy đổi / Thành tiền</span>
+                <strong style="color:var(--primary);display:block;">${formatNumber(convArea)} m²</strong>
+                <strong style="color:var(--success);">${formatVnd(amount)}</strong>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    destroyEstimateSortables();
+
+    tableWrap.innerHTML = `
+      <div class="table-card">
+        <div class="table-scroll">
+          <table class="cost-table estimate-table">
+            <thead>
+              <tr>
+                <th style="width:64px;">STT</th>
+                <th>Tên phần / tầng xây dựng</th>
+                <th class="num-col">Diện tích sàn (m²)</th>
+                <th class="num-col">Hệ số (%)</th>
+                <th class="num-col">DT quy đổi tự động</th>
+                <th class="num-col">Đơn giá (VNĐ/m²)</th>
+                <th class="num-col">Thành tiền tự động</th>
+                <th style="width:84px;">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="estimateTableBody">
+              ${rowsHtml}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="2">TỔNG CỘNG DỰ TOÁN SƠ BỘ (${est.rows.length} phần)</td>
+                <td class="num-col">${formatNumber(sums.rawArea)} m²</td>
+                <td class="num-col">—</td>
+                <td class="num-col">${formatNumber(sums.convertedArea)} m²</td>
+                <td class="num-col">${formatVnd(sums.avgUnitPrice)}</td>
+                <td class="num-col" style="color:var(--primary);font-size:0.98rem;">${formatVnd(sums.totalBudget)}</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+
+      <div class="mobile-items-list" id="estimateMobileList">
+        ${mobileCardsHtml}
+      </div>
+    `;
+
+    // Gắn sự kiện chỉnh sửa trực tiếp từng ô nhập
+    tableWrap.querySelectorAll('[data-est-field]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const rowEl = inp.closest('[data-est-row-id]');
+        const rowId = rowEl?.getAttribute('data-est-row-id');
+        const field = inp.getAttribute('data-est-field');
+        const rowObj = est.rows.find((r) => r.id === rowId);
+        if (!rowObj) return;
+
+        if (field === 'name') {
+          rowObj.name = inp.value.trim() || 'Hạng mục diện tích';
+        } else {
+          rowObj[field] = Math.max(0, Number(inp.value) || 0);
+        }
+        renderEstimateTab();
+        scheduleSaveRoughEstimate(false);
+      });
+    });
+
+    // Sao chép dòng dự toán ngay bên dưới
+    tableWrap.querySelectorAll('[data-copy-est-row]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        duplicateEstimateRow(btn.getAttribute('data-copy-est-row'));
+      });
+    });
+
+    // Mũi tên Lên / Xuống sắp xếp dòng dự toán
+    tableWrap.querySelectorAll('[data-est-move-up]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        moveEstimateRow(btn.getAttribute('data-est-move-up'), -1);
+      });
+    });
+
+    tableWrap.querySelectorAll('[data-est-move-down]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        moveEstimateRow(btn.getAttribute('data-est-move-down'), 1);
+      });
+    });
+
+    // Xóa dòng dự toán
+    tableWrap.querySelectorAll('[data-del-est-row]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rowId = btn.getAttribute('data-del-est-row');
+        est.rows = est.rows.filter((r) => r.id !== rowId);
+        renderEstimateTab();
+        scheduleSaveRoughEstimate(true);
+      });
+    });
+
+    // Kích hoạt kéo thả sắp xếp SortableJS cho bảng & thẻ mobile Dự toán m²
+    if (typeof window.Sortable !== 'undefined') {
+      initEstimateSortables();
+    }
+  }
+
+  let sortableEstDesktop = null;
+  let sortableEstMobile = null;
+
+  function destroyEstimateSortables() {
+    if (sortableEstDesktop) {
+      try { sortableEstDesktop.destroy(); } catch (_) {}
+      sortableEstDesktop = null;
+    }
+    if (sortableEstMobile) {
+      try { sortableEstMobile.destroy(); } catch (_) {}
+      sortableEstMobile = null;
+    }
+  }
+
+  function initEstimateSortables() {
+    const tbody = document.getElementById('estimateTableBody');
+    const mobileList = document.getElementById('estimateMobileList');
+
+    const applyNewOrder = (containerEl, selector) => {
+      const est = getRoughEstimate();
+      const orderedIds = Array.from(containerEl.querySelectorAll(selector)).map((el) =>
+        el.getAttribute('data-est-row-id')
+      );
+      const byId = new Map(est.rows.map((r) => [r.id, r]));
+      est.rows = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+      renderEstimateTab();
+      scheduleSaveRoughEstimate(true);
+      showToast('Đã cập nhật thứ tự các phần/tầng & đồng bộ lên Firestore.', 'success');
+    };
+
+    if (tbody) {
+      sortableEstDesktop = new window.Sortable(tbody, {
+        handle: '.drag-handle',
+        animation: 180,
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        onEnd: () => applyNewOrder(tbody, 'tr[data-est-row-id]')
+      });
+    }
+
+    if (mobileList) {
+      sortableEstMobile = new window.Sortable(mobileList, {
+        handle: '.drag-handle',
+        animation: 180,
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        onEnd: () => applyNewOrder(mobileList, '.mobile-item-card[data-est-row-id]')
+      });
+    }
+  }
+
+  function duplicateEstimateRow(rowId) {
+    const est = getRoughEstimate();
+    const idx = est.rows.findIndex((r) => r.id === rowId);
+    if (idx < 0) return;
+    const src = est.rows[idx];
+    const copyRow = {
+      id: generateId('est'),
+      name: `${src.name} (Bản sao)`,
+      area: Number(src.area) || 0,
+      factor: Number(src.factor) || 0,
+      unitPrice: Number(src.unitPrice) || 0
+    };
+    est.rows.splice(idx + 1, 0, copyRow);
+    renderEstimateTab();
+    scheduleSaveRoughEstimate(true);
+    showToast(`Đã sao chép "${src.name}" ngay bên dưới & đồng bộ lên Firestore!`, 'success');
+  }
+
+  function moveEstimateRow(rowId, delta) {
+    const est = getRoughEstimate();
+    const idx = est.rows.findIndex((r) => r.id === rowId);
+    const swapIdx = idx + delta;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= est.rows.length) return;
+    const [moved] = est.rows.splice(idx, 1);
+    est.rows.splice(swapIdx, 0, moved);
+    renderEstimateTab();
+    scheduleSaveRoughEstimate(true);
+    showToast('Đã đổi vị trí dòng dự toán & đồng bộ lên Firestore.', 'success');
+  }
+
+  async function syncEstimateToDashboard() {
+    const est = getRoughEstimate();
+    const sums = computeRoughEstimateTotals(est);
+    if (sums.totalBudget <= 0) {
+      showToast('Tổng ngân sách sơ bộ đang bằng 0 ₫, vui lòng nhập diện tích và đơn giá trước.', 'warning');
+      return;
+    }
+    state.project.syncedEstimateBudget = Math.round(sums.totalBudget);
+    state.project.useSyncedEstimateBudget = true;
+    await window.DataService.saveProject(state.project);
+    renderDashboard();
+    renderEstimateTab();
+    showToast(
+      `Đã đồng bộ mốc ngân sách ${formatVnd(sums.totalBudget)} sang Tổng quan (Dashboard)!`,
+      'success'
+    );
   }
 
   // ==================== KHO BẢN VẼ PDF ====================
@@ -1920,6 +2710,7 @@
   async function handleProjectFormSubmit(e) {
     e.preventDefault();
     state.project = {
+      ...(state.project || {}),
       id: 'main_project',
       name: document.getElementById('projName').value.trim(),
       address: document.getElementById('projAddress').value.trim(),
@@ -1984,7 +2775,7 @@
           <strong>${stats.itemCount} hạng mục (6 giai đoạn)</strong>
         </div>
         <div class="storage-stat-row">
-          <span>Kho ảnh nghiệm thu (Base64 &lt;150KB/ảnh)</span>
+          <span>Kho ảnh nghiệm thu (1600px, JPEG 0.80 — 1 doc/ảnh)</span>
           <strong>${stats.photoCount} ảnh (${formatBytes(stats.photoBytes)})</strong>
         </div>
         <div class="storage-stat-row">
@@ -2188,6 +2979,8 @@
     });
     if (tabName === 'backup') {
       renderStorageStats();
+    } else if (tabName === 'estimate') {
+      renderEstimateTab();
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -2251,6 +3044,43 @@
     ['itemEstimated', 'itemActual', 'itemPaid'].forEach((id) => {
       document.getElementById(id)?.addEventListener('input', updateItemModalLiveCalc);
     });
+
+    // Tab Dự toán sơ bộ (m²)
+    document.getElementById('addEstimateRowBtn')?.addEventListener('click', () => {
+      const est = getRoughEstimate();
+      est.rows.push({
+        id: generateId('est'),
+        name: `Tầng / Phần mới ${est.rows.length + 1}`,
+        area: 80,
+        factor: 100,
+        unitPrice: est.defaultUnitPrice || 6500000
+      });
+      renderEstimateTab();
+      scheduleSaveRoughEstimate(true);
+    });
+
+    document.getElementById('applyBulkPriceBtn')?.addEventListener('click', () => {
+      const est = getRoughEstimate();
+      const val = Math.max(0, Number(document.getElementById('estimateBulkPriceInput')?.value) || 0);
+      est.defaultUnitPrice = val;
+      est.packageKey = 'custom';
+      est.rows.forEach((r) => {
+        r.unitPrice = val;
+      });
+      renderEstimateTab();
+      scheduleSaveRoughEstimate(true);
+      showToast(`Đã áp dụng đơn giá ${formatVnd(val)}/m² cho toàn bộ bảng.`, 'success');
+    });
+
+    document.getElementById('resetEstimateRowsBtn')?.addEventListener('click', () => {
+      if (!confirm('Khôi phục bảng dự toán m² về các dòng mẫu chuẩn nhà phố?')) return;
+      state.project.roughEstimate = JSON.parse(JSON.stringify(window.DEFAULT_ROUGH_ESTIMATE));
+      renderEstimateTab();
+      scheduleSaveRoughEstimate(true);
+      showToast('Đã khôi phục dòng mẫu dự toán m².', 'info');
+    });
+
+    document.getElementById('syncEstimateToDashboardBtn')?.addEventListener('click', syncEstimateToDashboard);
 
     // Chụp ảnh / Tải ảnh nghiệm thu
     document.getElementById('cameraCaptureInput')?.addEventListener('change', async (e) => {
@@ -2363,7 +3193,7 @@
     if (banner) {
       banner.className = `auth-cloud-banner ${isCloud ? 'cloud' : 'local'}`;
       banner.innerHTML = isCloud
-        ? `<span>☁️</span><div><strong>Đã kết nối Firebase Firestore (Gói Spark Miễn phí)</strong><br/>Đồng bộ thời gian thực số liệu, ảnh nén nhẹ (&lt;150 KB) &amp; bản vẽ Google Drive giữa các thiết bị.</div>`
+        ? `<span>☁️</span><div><strong>Đã kết nối Firebase Firestore (Gói Spark Miễn phí)</strong><br/>Đồng bộ thời gian thực số liệu, dự toán m², ảnh HD (1600px) &amp; bản vẽ Google Drive giữa các thiết bị.</div>`
         : `<span>💾</span><div><strong>Chế độ chạy thử cục bộ (IndexedDB)</strong><br/>Chưa dán <code>firebaseConfig</code> thật trong <code>js/firebaseConfig.js</code>. Xem file <code>Huong_Dan_Cai_Dat_Firebase.txt</code> để bật đồng bộ đám mây.</div>`;
     }
 

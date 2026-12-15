@@ -51,7 +51,28 @@ window.DEFAULT_PROJECT = {
   scale: '320 m² sàn (1 trệt, 2 lầu, tum thang)',
   startDate: '2026-09-01',
   targetEndDate: '2027-03-30',
+  syncedEstimateBudget: null,
+  useSyncedEstimateBudget: false,
   updatedAt: new Date().toISOString()
+};
+
+window.ESTIMATE_PACKAGES = [
+  { key: 'tho', label: 'Gói Phần thô & Nhân công HT', unitPrice: 3800000 },
+  { key: 'tron_goi', label: 'Gói Xây nhà trọn gói (Tiêu chuẩn)', unitPrice: 6500000 },
+  { key: 'cao_cap', label: 'Gói Trọn gói Khá / Cao cấp', unitPrice: 7800000 }
+];
+
+window.DEFAULT_ROUGH_ESTIMATE = {
+  packageKey: 'tron_goi',
+  defaultUnitPrice: 6500000,
+  rows: [
+    { id: 'est_1', name: 'Móng (Ép cọc / Móng băng)', area: 100, factor: 50, unitPrice: 6500000 },
+    { id: 'est_2', name: 'Tầng trệt', area: 100, factor: 100, unitPrice: 6500000 },
+    { id: 'est_3', name: 'Lầu 1', area: 105, factor: 100, unitPrice: 6500000 },
+    { id: 'est_4', name: 'Lầu 2', area: 105, factor: 100, unitPrice: 6500000 },
+    { id: 'est_5', name: 'Sân thượng & Tum thang', area: 65, factor: 50, unitPrice: 6500000 },
+    { id: 'est_6', name: 'Mái BTCT / Mái tôn chống thấm', area: 65, factor: 40, unitPrice: 6500000 }
+  ]
 };
 
 window.DEFAULT_STAGES = [

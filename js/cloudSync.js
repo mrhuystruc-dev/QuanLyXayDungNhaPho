@@ -516,6 +516,28 @@ window.DataService = (function () {
     return stamped;
   }
 
+  // Lưu hàng loạt (thứ tự kéo thả hoặc chèn hạng mục sao chép ngay bên dưới) bằng 1 batch nguyên tử
+  async function saveItemsBatch(itemsList) {
+    if (!Array.isArray(itemsList) || itemsList.length === 0) return [];
+    const stampedList = itemsList.map((it) => stampMeta(it));
+    if (mode === 'firebase') {
+      const projRef = getProjectRef(currentSession.projectCode);
+      for (let i = 0; i < stampedList.length; i += 400) {
+        const batch = firestore.batch();
+        stampedList.slice(i, i + 400).forEach((it) => {
+          batch.set(projRef.collection('items').doc(it.id), it, { merge: true });
+        });
+        await batch.commit();
+      }
+      return stampedList;
+    }
+    for (const it of stampedList) {
+      await window.ConstructionDB.put('items', it);
+    }
+    notifyLocalTabs('items');
+    return stampedList;
+  }
+
   async function deleteItem(itemId, relatedPhotos = []) {
     if (mode === 'firebase') {
       const projRef = getProjectRef(currentSession.projectCode);
@@ -557,8 +579,8 @@ window.DataService = (function () {
     };
 
     if (mode === 'firebase') {
-      if (dataUrl.length > 900 * 1024) {
-        throw new Error('Ảnh sau nén vẫn quá lớn để lưu vào Firestore. Vui lòng chọn ảnh nhẹ hơn.');
+      if (dataUrl.length > 980 * 1024) {
+        throw new Error('Ảnh sau nén vẫn vượt giới hạn 1 MB/document của Firestore. Vui lòng chọn ảnh nhẹ hơn.');
       }
       await getProjectRef(currentSession.projectCode).collection('photos').doc(record.id).set(record);
       if (onProgress) onProgress(100);
@@ -930,6 +952,7 @@ window.DataService = (function () {
     saveProject,
     saveStage,
     saveItem,
+    saveItemsBatch,
     deleteItem,
     uploadPhoto,
     updatePhoto,
