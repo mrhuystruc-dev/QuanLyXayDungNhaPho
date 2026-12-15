@@ -9,10 +9,70 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
-  <!-- PDF.js CDN để xem PDF mượt trên cả máy tính & điện thoại (tự động fallback nếu offline) -->
+  <!-- Google Firebase SDK v10 (Compat) — Chỉ dùng Cloud Firestore (Gói Spark Miễn Phí, KHÔNG cần Storage) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js" defer></script>
+  <!-- PDF.js CDN để xem file PDF nhúng mẫu / file nhỏ trực tiếp (tự động fallback nếu offline) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
 <body>
+  <!-- ================= MÀN HÌNH ĐĂNG NHẬP CÔNG TRÌNH (MÃ DỰ ÁN + MẬT KHẨU) ================= -->
+  <div id="authGateScreen" class="auth-gate">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="auth-logo" aria-hidden="true">
+          <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 25h22" />
+            <path d="M6 25V9l8-5 8 5v16" />
+            <path d="M11 25v-6h6v6" />
+            <path d="M10 13h2m4 0h2m-8 4h2m4 0h2" />
+          </svg>
+        </div>
+        <div>
+          <h1>Quản Lý Xây Dựng Nhà Phố</h1>
+          <p>Đồng bộ chi phí, nghiệm thu hình ảnh &amp; bản vẽ PDF theo thời gian thực</p>
+        </div>
+      </div>
+
+      <div id="authCloudStatusBanner" class="auth-cloud-banner"></div>
+
+      <form id="authLoginForm" class="auth-form">
+        <div class="form-group">
+          <label for="loginProjectCode">Mã dự án / Công trình <span class="req">*</span></label>
+          <input type="text" id="loginProjectCode" required autocomplete="username" placeholder="VD: NHAPHO-2026" />
+        </div>
+
+        <div class="form-group">
+          <label for="loginPassword">Mật khẩu truy cập <span class="req">*</span></label>
+          <div class="password-input-wrap">
+            <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="Nhập mật khẩu công trình..." />
+            <button type="button" class="toggle-pwd-btn" id="togglePwdBtn" title="Hiện/ẩn mật khẩu">👁</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="loginUserName">Tên hiển thị của bạn (để nhận biết ai vừa cập nhật)</label>
+          <input type="text" id="loginUserName" placeholder="VD: Anh Minh (Chủ nhà), Kỹ sư Nam..." />
+        </div>
+
+        <label class="auth-remember-row">
+          <input type="checkbox" id="loginRemember" checked />
+          <span>Ghi nhớ đăng nhập trên thiết bị này</span>
+        </label>
+
+        <div id="authErrorMsg" class="auth-error hidden"></div>
+
+        <button type="submit" class="btn btn-primary btn-lg auth-submit-btn" id="authSubmitBtn">
+          🔐 Đăng nhập vào công trình
+        </button>
+      </form>
+
+      <div id="authDefaultHint" class="auth-hint hidden"></div>
+    </div>
+  </div>
+
+  <!-- ================= TOÀN BỘ GIAO DIỆN ỨNG DỤNG (ẨN CHO ĐẾN KHI ĐĂNG NHẬP) ================= -->
+  <div id="appShell" class="hidden">
   <!-- ================= HEADER ================= -->
   <header class="app-header">
     <div class="header-inner">
@@ -50,14 +110,22 @@
         </button>
         <button type="button" class="nav-tab" data-tab="backup">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2M10 3v9m0 0l-3-3m3 3l3-3"/></svg>
-          <span>Sao lưu &amp; Dữ liệu</span>
+          <span>Đồng bộ &amp; Sao lưu</span>
         </button>
       </nav>
 
       <div class="header-actions">
+        <div class="sync-status-pill" id="syncStatusPill" title="Trạng thái đồng bộ dữ liệu">
+          <span class="sync-dot" id="syncStatusDot"></span>
+          <span class="sync-label" id="syncStatusText">Đang kết nối...</span>
+        </div>
         <button type="button" class="btn btn-outline-light btn-sm" id="quickBackupBtn" title="Xuất file sao lưu dữ liệu ngay">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2M10 3v9m0 0l-3-3m3 3l3-3"/></svg>
           <span>Sao lưu</span>
+        </button>
+        <button type="button" class="btn btn-outline-light btn-sm" id="logoutBtn" title="Đăng xuất / Đổi mã công trình">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 15l4-5-4-5M17 10H8M11 4H5a1 1 0 00-1 1v10a1 1 0 001 1h6"/></svg>
+          <span>Thoát</span>
         </button>
       </div>
     </div>
@@ -158,7 +226,7 @@
       <div class="section-head-row">
         <div>
           <h2 class="section-title">Kho Bản Vẽ PDF Công Trình</h2>
-          <p class="section-desc">Lưu trữ trực tiếp bằng IndexedDB, phân loại theo bộ môn, gắn vào từng giai đoạn và mở xem phóng to/thu nhỏ ngay trên ứng dụng.</p>
+          <p class="section-desc">Dán đường link chia sẻ từ Google Drive (tự động chuyển sang <code>/preview</code> để xem trực tiếp trên ứng dụng mà không cần tải về) và đồng bộ ngay cho mọi thiết bị qua Firestore.</p>
         </div>
         <div class="section-head-actions">
           <button type="button" class="btn btn-secondary" id="createSamplePdfBtn">
@@ -166,8 +234,8 @@
             <span>Tạo PDF mẫu thử</span>
           </button>
           <button type="button" class="btn btn-primary" id="openUploadPdfBtn">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2"/></svg>
-            <span>Tải lên bản vẽ PDF</span>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 4v12M4 10h12"/></svg>
+            <span>Thêm bản vẽ PDF (Google Drive)</span>
           </button>
         </div>
       </div>
@@ -190,21 +258,21 @@
       <div id="pdfGridContainer" class="pdf-grid"></div>
     </section>
 
-    <!-- ========== TAB 3: SAO LƯU & DỮ LIỆU ========== -->
+    <!-- ========== TAB 3: ĐỒNG BỘ ĐÁM MÂY & SAO LƯU ========== -->
     <section id="tab-backup" class="tab-panel">
       <div class="section-head-row">
         <div>
-          <h2 class="section-title">Lưu Trữ IndexedDB, Sao Lưu &amp; Khôi Phục Dữ Liệu</h2>
-          <p class="section-desc">Toàn bộ số liệu chi phí, ảnh nghiệm thu chất lượng cao và file PDF dung lượng lớn được lưu an toàn ngay trên trình duyệt bằng IndexedDB.</p>
+          <h2 class="section-title">Đồng Bộ Firestore (Spark Miễn Phí) &amp; Sao Lưu</h2>
+          <p class="section-desc">Đồng bộ thời gian thực số liệu, ảnh nghiệm thu nén nhẹ (&lt;150 KB) và link bản vẽ Google Drive trực tiếp qua Cloud Firestore — hoàn toàn miễn phí không cần Firebase Storage.</p>
         </div>
       </div>
 
       <div class="backup-grid">
-        <!-- THỐNG KÊ DUNG LƯỢNG INDEXEDDB -->
+        <!-- THỐNG KÊ ĐỒNG BỘ & BỘ NHỚ -->
         <div class="card backup-card">
           <div class="card-header">
-            <h3>Trạng thái bộ nhớ IndexedDB</h3>
-            <span class="badge-soft badge-ok">Đang hoạt động</span>
+            <h3>Trạng thái kết nối &amp; Lưu trữ</h3>
+            <span class="badge-soft badge-ok" id="storageModeBadge">Đang kiểm tra</span>
           </div>
           <div class="card-body" id="storageStatsBody"></div>
         </div>
@@ -414,6 +482,10 @@
             </label>
             <input type="file" id="galleryUploadInput" accept="image/*" multiple hidden />
           </div>
+          <div id="photoUploadProgressWrap" class="backup-progress hidden" style="margin-top:10px;">
+            <div class="progress-bar-track"><div class="progress-bar-fill" id="photoUploadProgressFill"></div></div>
+            <span id="photoUploadProgressText">Đang nén và tải ảnh lên...</span>
+          </div>
         </div>
 
         <!-- DANH SÁCH ẢNH NGHIỆM THU -->
@@ -437,23 +509,47 @@
     </div>
   </div>
 
-  <!-- ================= MODAL 4: TẢI LÊN / CHỈNH SỬA BẢN VẼ PDF ================= -->
+  <!-- ================= MODAL 4: THÊM / CHỈNH SỬA BẢN VẼ PDF (GOOGLE DRIVE / FILE NHỎ) ================= -->
   <div class="modal-backdrop" id="pdfUploadModal" role="dialog" aria-modal="true" aria-labelledby="pdfUploadModalTitle">
     <div class="modal-dialog modal-lg">
       <div class="modal-header">
-        <h3 id="pdfUploadModalTitle">Tải lên bản vẽ PDF</h3>
+        <h3 id="pdfUploadModalTitle">Thêm bản vẽ PDF (Google Drive)</h3>
         <button type="button" class="modal-close" data-close-modal="pdfUploadModal" aria-label="Đóng">&times;</button>
       </div>
       <form id="pdfUploadForm" class="modal-body">
         <input type="hidden" id="pdfEditId" />
-        <div class="form-group" id="pdfFilePickerGroup">
-          <label for="pdfFileInput">Chọn file bản vẽ PDF <span class="req">*</span></label>
+
+        <!-- CHỌN NGUỒN BẢN VẼ: LINK GOOGLE DRIVE (KHUYÊN DÙNG) HOẶC FILE PDF NHỎ -->
+        <div class="form-group" id="pdfSourceModeGroup">
+          <label>Nguồn bản vẽ PDF</label>
+          <div class="segmented-control" style="width:fit-content;">
+            <button type="button" class="seg-btn active" data-pdf-source="gdrive" id="pdfSourceDriveBtn">🔗 Link Google Drive (Khuyên dùng)</button>
+            <button type="button" class="seg-btn" data-pdf-source="file" id="pdfSourceFileBtn">📄 Tải file nhỏ (&lt;600 KB)</button>
+          </div>
+        </div>
+
+        <!-- Ô DÁN LINK GOOGLE DRIVE -->
+        <div class="form-group" id="pdfDriveLinkGroup">
+          <label for="pdfDriveUrlInput">Đường link chia sẻ Google Drive <span class="req">*</span></label>
+          <input
+            type="url"
+            id="pdfDriveUrlInput"
+            placeholder="Dán link VD: https://drive.google.com/file/d/1AbCdEf.../view?usp=sharing"
+          />
+          <div id="pdfDriveUrlStatus" class="drive-url-status">
+            💡 Trên Google Drive, bấm chuột phải vào file PDF → <strong>Chia sẻ</strong> → chọn <strong>"Bất kỳ ai có đường liên kết đều có thể xem"</strong> → Sao chép liên kết và dán vào đây. Ứng dụng sẽ tự chuyển sang dạng <code>/preview</code> để xem trực tiếp.
+          </div>
+        </div>
+
+        <!-- Ô TẢI FILE PDF NHỎ (TÙY CHỌN) -->
+        <div class="form-group hidden" id="pdfFilePickerGroup">
+          <label for="pdfFileInput">Chọn file PDF dung lượng nhỏ (&lt; 600 KB)</label>
           <div class="dropzone" id="pdfDropzone">
             <input type="file" id="pdfFileInput" accept="application/pdf,.pdf" />
             <div class="dropzone-text">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M12 18v-6m-3 3l3-3 3 3"/></svg>
-              <strong id="pdfFileSelectedName">Nhấn chọn file PDF hoặc kéo thả vào đây</strong>
-              <span>Hỗ trợ file PDF dung lượng lớn, lưu mượt trong IndexedDB</span>
+              <strong id="pdfFileSelectedName">Nhấn chọn file PDF nhỏ hoặc kéo thả vào đây</strong>
+              <span>File bản vẽ lớn (1MB–50MB) hãy dùng mục "Link Google Drive" để không tốn dung lượng Firestore</span>
             </div>
           </div>
         </div>
@@ -488,9 +584,14 @@
           <textarea id="pdfNotesInput" rows="2" placeholder="VD: Đã cập nhật theo GPXD mới nhất ngày 15/10, dùng để thi công phần thô..."></textarea>
         </div>
 
+        <div id="pdfUploadProgressWrap" class="backup-progress hidden">
+          <div class="progress-bar-track"><div class="progress-bar-fill" id="pdfUploadProgressFill"></div></div>
+          <span id="pdfUploadProgressText">Đang lưu bản vẽ vào Firestore...</span>
+        </div>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal="pdfUploadModal">Hủy</button>
-          <button type="submit" class="btn btn-primary">Lưu bản vẽ PDF</button>
+          <button type="submit" class="btn btn-primary" id="pdfUploadSubmitBtn">Lưu bản vẽ PDF</button>
         </div>
       </form>
     </div>
@@ -576,13 +677,13 @@
           </div>
         </div>
         <div class="pdf-viewer-controls">
-          <div class="pdf-ctrl-group">
+          <div class="pdf-ctrl-group" id="pdfJsPageGroup">
             <button type="button" class="pdf-ctrl-btn" id="pdfPrevPageBtn" title="Trang trước (←)">◀</button>
             <input type="number" id="pdfPageInput" class="pdf-page-input" min="1" value="1" aria-label="Số trang" />
             <span id="pdfPageCount" class="pdf-page-total">/ 1</span>
             <button type="button" class="pdf-ctrl-btn" id="pdfNextPageBtn" title="Trang sau (→)">▶</button>
           </div>
-          <div class="pdf-ctrl-group">
+          <div class="pdf-ctrl-group" id="pdfJsZoomGroup">
             <button type="button" class="pdf-ctrl-btn" id="pdfZoomOutBtn" title="Thu nhỏ (-)">−</button>
             <span id="pdfZoomLabel" class="pdf-zoom-label">100%</span>
             <button type="button" class="pdf-ctrl-btn" id="pdfZoomInBtn" title="Phóng to (+)">+</button>
@@ -591,6 +692,7 @@
           </div>
           <div class="pdf-ctrl-group">
             <button type="button" class="pdf-ctrl-btn text-btn" id="pdfRotateBtn" title="Xoay 90 độ">↻ Xoay</button>
+            <button type="button" class="pdf-ctrl-btn text-btn" id="pdfOpenExternalBtn" title="Mở trên Google Drive" style="display:none;">↗ Drive</button>
             <button type="button" class="pdf-ctrl-btn text-btn" id="pdfFullscreenBtn" title="Toàn màn hình">⛶</button>
             <button type="button" class="pdf-ctrl-btn text-btn" id="pdfDownloadBtn" title="Tải file PDF về máy">⬇ Tải</button>
             <button type="button" class="pdf-ctrl-btn close-btn" id="pdfCloseBtn" title="Đóng (Esc)">✕</button>
@@ -611,12 +713,16 @@
     </div>
   </div>
 
+  </div> <!-- /#appShell -->
+
   <!-- TOAST THÔNG BÁO -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-  <!-- SCRIPTS (CLASSIC SCRIPTS ĐỂ CHẠY ĐƯỢC CẢ KHI MỞ TRỰC TIẾP FILE:// KHÔNG CẦN SERVER) -->
+  <!-- SCRIPTS (CHẠY ĐƯỢC TRÊN GITHUB PAGES, LOCALHOST VÀ FILE:// KHÔNG CẦN BUILD) -->
+  <script src="js/firebaseConfig.js"></script>
   <script src="js/defaultData.js"></script>
   <script src="js/db.js"></script>
+  <script src="js/cloudSync.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/pdfViewer.js"></script>
   <script src="js/app.js"></script>

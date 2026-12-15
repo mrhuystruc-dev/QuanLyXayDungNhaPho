@@ -1,5 +1,7 @@
 // ============================================================================
-// TRÌNH XEM BẢN VẼ PDF TRỰC TIẾP TRONG ỨNG DỤNG (PDF.JS + FALLBACK NATIVE)
+// TRÌNH XEM BẢN VẼ PDF TRỰC TIẾP TRONG ỨNG DỤNG
+// - Hỗ trợ nhúng Google Drive (/preview) xem trực tiếp không cần tải về
+// - Hỗ trợ PDF.js (Zoom/Xoay/Chuyển trang) cho file PDF Base64 (Firestore) & Blob cục bộ
 // ============================================================================
 
 window.InAppPdfViewer = (function () {
@@ -14,10 +16,15 @@ window.InAppPdfViewer = (function () {
   let zoomLabelEl = null;
   let loadingEl = null;
   let engineBadgeEl = null;
+  let pdfJsPageGroupEl = null;
+  let pdfJsZoomGroupEl = null;
+  let openExternalBtnEl = null;
 
   let currentPdfDoc = null;
   let currentPdfRecord = null;
   let currentBlobUrl = null;
+  let currentRemoteUrl = null;
+  let currentExternalViewUrl = null;
   let currentPage = 1;
   let totalPages = 1;
   let scale = 1.0;
@@ -40,8 +47,10 @@ window.InAppPdfViewer = (function () {
     zoomLabelEl = document.getElementById('pdfZoomLabel');
     loadingEl = document.getElementById('pdfViewerLoading');
     engineBadgeEl = document.getElementById('pdfEngineBadge');
+    pdfJsPageGroupEl = document.getElementById('pdfJsPageGroup');
+    pdfJsZoomGroupEl = document.getElementById('pdfJsZoomGroup');
+    openExternalBtnEl = document.getElementById('pdfOpenExternalBtn');
 
-    // Gắn các nút điều khiển
     document.getElementById('pdfCloseBtn')?.addEventListener('click', close);
     document.getElementById('pdfPrevPageBtn')?.addEventListener('click', prevPage);
     document.getElementById('pdfNextPageBtn')?.addEventListener('click', nextPage);
@@ -52,6 +61,7 @@ window.InAppPdfViewer = (function () {
     document.getElementById('pdfRotateBtn')?.addEventListener('click', rotate);
     document.getElementById('pdfFullscreenBtn')?.addEventListener('click', toggleFullscreen);
     document.getElementById('pdfDownloadBtn')?.addEventListener('click', downloadCurrent);
+    openExternalBtnEl?.addEventListener('click', openExternal);
 
     pageInputEl?.addEventListener('change', () => {
       const val = parseInt(pageInputEl.value, 10);
@@ -63,23 +73,18 @@ window.InAppPdfViewer = (function () {
       }
     });
 
-    // Hỗ trợ phím tắt khi đang mở trình xem PDF
     document.addEventListener('keydown', (e) => {
       if (!modalEl || !modalEl.classList.contains('open')) return;
       if (e.key === 'Escape') {
         close();
-      } else if (e.key === 'ArrowRight') {
-        nextPage();
-      } else if (e.key === 'ArrowLeft') {
-        prevPage();
-      } else if (e.key === '+' || e.key === '=') {
-        zoomIn();
-      } else if (e.key === '-') {
-        zoomOut();
+      } else if (!usingFallback) {
+        if (e.key === 'ArrowRight') nextPage();
+        else if (e.key === 'ArrowLeft') prevPage();
+        else if (e.key === '+' || e.key === '=') zoomIn();
+        else if (e.key === '-') zoomOut();
       }
     });
 
-    // Đóng khi click ra ngoài nền tối
     modalEl.addEventListener('click', (e) => {
       if (e.target === modalEl) close();
     });
@@ -97,10 +102,24 @@ window.InAppPdfViewer = (function () {
     }
   }
 
+  function dataUrlToBlob(dataUrl) {
+    const parts = String(dataUrl).split(',');
+    const bstr = atob(parts[1] || '');
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) {
+      u8arr[n] = bstr.charCodeAt(n);
+    }
+    return new Blob([u8arr], { type: 'application/pdf' });
+  }
+
   async function open(pdfRecord) {
     if (!modalEl) init();
-    if (!pdfRecord || !pdfRecord.blob) {
-      alert('Không tìm thấy nội dung file PDF trong bộ nhớ.');
+    const hasLink = !!(pdfRecord && (pdfRecord.previewUrl || pdfRecord.originalUrl));
+    const hasBinary = !!(pdfRecord && (pdfRecord.blob || pdfRecord.dataUrl));
+
+    if (!pdfRecord || (!hasLink && !hasBinary)) {
+      alert('Không tìm thấy liên kết Google Drive hoặc nội dung file PDF.');
       return;
     }
 
@@ -115,14 +134,18 @@ window.InAppPdfViewer = (function () {
     const catObj = (window.APP_CONSTANTS?.PDF_CATEGORIES || []).find(
       (c) => c.key === pdfRecord.category
     );
-    const sizeKb = Math.max(1, Math.round((pdfRecord.fileSize || pdfRecord.blob.size) / 1024));
-    const sizeText = sizeKb >= 1024 ? (sizeKb / 1024).toFixed(2) + ' MB' : sizeKb + ' KB';
+
+    const isDrive = pdfRecord.sourceType === 'gdrive' || (pdfRecord.previewUrl && pdfRecord.previewUrl.includes('drive.google.com'));
+    const rawSize = pdfRecord.fileSize || (pdfRecord.blob ? pdfRecord.blob.size : 0);
+    const sizeKb = rawSize > 0 ? Math.max(1, Math.round(rawSize / 1024)) : 0;
+    const sizeText =
+      sizeKb > 0 ? (sizeKb >= 1024 ? (sizeKb / 1024).toFixed(2) + ' MB' : sizeKb + ' KB') : null;
 
     titleEl.textContent = pdfRecord.title || pdfRecord.fileName || 'Xem bản vẽ PDF';
     metaEl.textContent = [
       pdfRecord.code ? 'Mã: ' + pdfRecord.code : null,
       catObj ? catObj.label : null,
-      sizeText
+      isDrive ? 'Google Drive (/preview)' : sizeText
     ]
       .filter(Boolean)
       .join(' · ');
@@ -131,13 +154,30 @@ window.InAppPdfViewer = (function () {
     document.body.classList.add('modal-open');
     showLoading(true);
 
-    // Luôn tạo blob URL để tải về hoặc fallback
-    currentBlobUrl = URL.createObjectURL(pdfRecord.blob);
+    // 1. ƯU TIÊN NHÚNG GOOGLE DRIVE /PREVIEW HOẶC URL BÊN NGOÀI TRỰC TIẾP TRONG APP
+    if (hasLink && !hasBinary) {
+      let embedUrl = pdfRecord.previewUrl || pdfRecord.originalUrl;
+      if (window.DataService && window.DataService.parseDriveOrPdfUrl && !pdfRecord.previewUrl) {
+        const parsed = window.DataService.parseDriveOrPdfUrl(pdfRecord.originalUrl);
+        if (parsed.valid) embedUrl = parsed.previewUrl;
+      }
+
+      currentRemoteUrl = pdfRecord.downloadUrl || embedUrl;
+      currentExternalViewUrl = pdfRecord.viewUrl || pdfRecord.originalUrl || embedUrl;
+      openEmbeddedIframeViewer(embedUrl, isDrive);
+      showLoading(false);
+      return;
+    }
+
+    // 2. FILE PDF NHÚNG TRỰC TIẾP (BASE64 FIRESTORE HOẶC BLOB INDEXEDDB)
+    const pdfBlob = pdfRecord.blob || dataUrlToBlob(pdfRecord.dataUrl);
+    currentBlobUrl = URL.createObjectURL(pdfBlob);
+    if (openExternalBtnEl) openExternalBtnEl.style.display = 'none';
 
     if (hasPdfJs()) {
       try {
         configurePdfJsWorker();
-        const arrayBuffer = await pdfRecord.blob.arrayBuffer();
+        const arrayBuffer = await pdfBlob.arrayBuffer();
         const loadingTask = window.pdfjsLib.getDocument({
           data: new Uint8Array(arrayBuffer),
           disableWorker: window.location.protocol === 'file:'
@@ -150,57 +190,54 @@ window.InAppPdfViewer = (function () {
 
         canvasWrapEl.style.display = 'flex';
         fallbackWrapEl.style.display = 'none';
-        if (engineBadgeEl) engineBadgeEl.textContent = 'PDF.js Viewer';
+        if (engineBadgeEl) {
+          engineBadgeEl.textContent = 'PDF.js Viewer';
+          engineBadgeEl.style.background = '#DC2626';
+        }
         togglePdfJsControls(true);
 
         await fitWidth();
         showLoading(false);
         return;
       } catch (err) {
-        console.warn('PDF.js không thể render trực tiếp, chuyển sang trình xem tích hợp trình duyệt:', err);
+        console.warn('PDF.js fallback sang trình xem nội bộ:', err);
       }
     }
 
-    // Fallback sang trình xem native trong iframe/embed (chạy hoàn toàn offline)
-    openFallbackViewer();
+    openEmbeddedIframeViewer(currentBlobUrl + '#toolbar=1&navpanes=0&view=FitH', false);
     showLoading(false);
   }
 
-  function openFallbackViewer() {
+  function openEmbeddedIframeViewer(embedUrl, isDrive) {
     usingFallback = true;
     canvasWrapEl.style.display = 'none';
     fallbackWrapEl.style.display = 'flex';
-    if (engineBadgeEl) engineBadgeEl.textContent = 'Trình xem nội bộ';
     togglePdfJsControls(false);
+
+    if (engineBadgeEl) {
+      engineBadgeEl.textContent = isDrive ? 'Google Drive' : 'Trình xem nội bộ';
+      engineBadgeEl.style.background = isDrive ? '#059669' : '#2563EB';
+    }
+    if (openExternalBtnEl) {
+      openExternalBtnEl.style.display = currentExternalViewUrl ? 'inline-flex' : 'none';
+    }
 
     fallbackWrapEl.innerHTML = `
       <iframe
         class="pdf-fallback-frame"
-        src="${currentBlobUrl}#toolbar=1&navpanes=0&view=FitH"
-        title="Xem bản vẽ PDF"
+        src="${embedUrl}"
+        allow="autoplay"
+        allowfullscreen
+        title="Xem bản vẽ PDF trực tiếp"
       ></iframe>
     `;
   }
 
   function togglePdfJsControls(enabled) {
-    const controls = [
-      'pdfPrevPageBtn',
-      'pdfNextPageBtn',
-      'pdfPageInput',
-      'pdfZoomInBtn',
-      'pdfZoomOutBtn',
-      'pdfFitWidthBtn',
-      'pdfResetZoomBtn',
-      'pdfRotateBtn'
-    ];
-    controls.forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.disabled = !enabled;
-    });
-    if (!enabled) {
-      zoomLabelEl.textContent = 'Tự động';
-      pageCountEl.textContent = '';
-    }
+    if (pdfJsPageGroupEl) pdfJsPageGroupEl.style.display = enabled ? 'inline-flex' : 'none';
+    if (pdfJsZoomGroupEl) pdfJsZoomGroupEl.style.display = enabled ? 'inline-flex' : 'none';
+    const rotateBtn = document.getElementById('pdfRotateBtn');
+    if (rotateBtn) rotateBtn.style.display = enabled ? 'inline-flex' : 'none';
   }
 
   function showLoading(flag) {
@@ -221,7 +258,6 @@ window.InAppPdfViewer = (function () {
       const page = await currentPdfDoc.getPage(currentPage);
       const viewport = page.getViewport({ scale, rotation });
 
-      // Hỗ trợ màn hình Retina / HiDPI để đường nét bản vẽ siêu sắc nét
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
       const ctx = canvasEl.getContext('2d');
       canvasEl.width = Math.floor(viewport.width * dpr);
@@ -232,10 +268,7 @@ window.InAppPdfViewer = (function () {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, viewport.width, viewport.height);
 
-      await page.render({
-        canvasContext: ctx,
-        viewport
-      }).promise;
+      await page.render({ canvasContext: ctx, viewport }).promise;
 
       pageInputEl.value = currentPage;
       zoomLabelEl.textContent = Math.round(scale * 100) + '%';
@@ -320,10 +353,18 @@ window.InAppPdfViewer = (function () {
     }
   }
 
+  function openExternal() {
+    if (!currentExternalViewUrl) return;
+    window.open(currentExternalViewUrl, '_blank', 'noopener,noreferrer');
+  }
+
   function downloadCurrent() {
-    if (!currentBlobUrl || !currentPdfRecord) return;
+    const url = currentBlobUrl || currentRemoteUrl;
+    if (!url || !currentPdfRecord) return;
     const a = document.createElement('a');
-    a.href = currentBlobUrl;
+    a.href = url;
+    if (!currentBlobUrl) a.target = '_blank';
+    a.rel = 'noopener noreferrer';
     a.download = currentPdfRecord.fileName || (currentPdfRecord.title || 'ban_ve') + '.pdf';
     document.body.appendChild(a);
     a.click();
@@ -341,6 +382,8 @@ window.InAppPdfViewer = (function () {
       URL.revokeObjectURL(currentBlobUrl);
       currentBlobUrl = null;
     }
+    currentRemoteUrl = null;
+    currentExternalViewUrl = null;
     if (fallbackWrapEl) {
       fallbackWrapEl.innerHTML = '';
     }

@@ -1,0 +1,110 @@
+================================================================================
+HƯỚNG DẪN CẤU HÌNH GOOGLE FIREBASE (GÓI SPARK MIỄN PHÍ 100%)
+CHỈ DÙNG CLOUD FIRESTORE + BẢN VẼ GOOGLE DRIVE (KHÔNG CẦN FIREBASE STORAGE)
+================================================================================
+
+Ứng dụng Quản Lý Xây Dựng Nhà Phố đã được gắn sẵn mã `firebaseConfig` của dự án:
+  - Project ID : quanlyxaydungnhapho
+  - Tệp cấu hình: js/firebaseConfig.js
+
+Kiến trúc tối ưu 0 đồng trọn đời trên gói Spark miễn phí:
+  1. Toàn bộ số liệu chi phí, ghi chú, trạng thái nghiệm thu và ảnh nghiệm thu
+     (tự động nén bằng Canvas tối đa 900px, JPEG 0.65, nặng < 150 KB/ảnh dạng
+     Base64) được lưu TRỰC TIẾP vào Cloud Firestore Database.
+  2. Kho Bản Vẽ PDF nhúng trực tiếp đường link chia sẻ từ Google Drive (tự động
+     chuyển sang `/preview`) để xem ngay trên ứng dụng mà không tốn dung lượng
+     Firebase và không cần thẻ tín dụng để bật Firebase Storage.
+
+
+================================================================================
+PHẦN 1: BẬT & THIẾT LẬP QUY TẮC (RULES) CHO CLOUD FIRESTORE
+================================================================================
+
+Bước 1: Mở Firebase Console của dự án
+  1. Truy cập https://console.firebase.google.com và chọn dự án `quanlyxaydungnhapho`.
+  2. Ở thanh menu bên trái -> [Build] -> [Firestore Database].
+  3. Nếu chưa tạo database: nhấn [Create database] -> chọn khu vực
+     `asia-southeast1 (Singapore)` -> chọn [Start in test mode] -> [Create].
+
+Bước 2: Thiết lập Firestore Rules (để không bị hết hạn sau 30 ngày)
+  1. Trong mục [Firestore Database], bấm sang tab [Rules].
+  2. Thay toàn bộ nội dung bằng đoạn sau (lưu ý `NHAPHO-2026` phải trùng khớp
+     với Mã dự án bạn đặt trong `js/firebaseConfig.js`, viết HOA):
+
+     rules_version = '2';
+     service cloud.firestore {
+       match /databases/{database}/documents {
+         // Chỉ cho phép đọc/ghi đúng cây dữ liệu của Mã công trình của bạn
+         match /projects/NHAPHO-2026/{document=**} {
+           allow read, write: if true;
+         }
+         // Khóa toàn bộ đường dẫn khác
+         match /{document=**} {
+           allow read, write: if false;
+         }
+       }
+     }
+
+  3. Nhấn nút [Publish] (Xuất bản).
+
+
+================================================================================
+PHẦN 2: ĐỔI MÃ DỰ ÁN & MẬT KHẨU TRUY CẬP (BẢO VỆ TRÊN GITHUB PAGES)
+================================================================================
+
+Mở tệp `QuanLyXayDungNhaPho/js/firebaseConfig.js`:
+
+  1. Sửa Mã dự án & Mật khẩu mặc định trong mục `accessList`:
+       accessList: [
+         {
+           projectCode: 'NHAPHO-2026',      // <-- Đổi thành Mã công trình riêng
+           password: 'MatKhauRieng@2026',   // <-- Đổi thành Mật khẩu bí mật
+           label: 'Nhà phố 1 trệt 2 lầu & sân thượng'
+         }
+       ],
+
+  2. Trước khi đưa lên GitHub Pages công khai, đổi dòng sau thành `false` để
+     ẩn gợi ý mật khẩu mặc định ở màn hình đăng nhập:
+       showDefaultHintOnLogin: false,
+
+  3. Nếu bạn đổi `projectCode` (VD: `NHAPHO-MINH-99`), nhớ cập nhật đúng mã đó
+     trong Firestore Rules ở Bước 2 (`match /projects/NHAPHO-MINH-99/{document=**}`).
+
+
+================================================================================
+PHẦN 3: CÁCH DÁN LINK BẢN VẼ PDF TỪ GOOGLE DRIVE ĐỂ XEM TRỰC TIẾP TRÊN APP
+================================================================================
+
+  1. Tải các file bản vẽ PDF (Kiến trúc, Kết cấu, Điện nước M&E, Hoàn công) lên
+     Google Drive của bạn (miễn phí 15 GB, không giới hạn dung lượng mỗi bản vẽ).
+  2. Bấm chuột phải vào file PDF trên Google Drive -> chọn [Chia sẻ] (Share).
+  3. Tại mục "Quyền truy cập chung" (General access):
+     - Đổi từ "Bị hạn chế" sang: "Bất kỳ ai có đường liên kết" (Anyone with the link)
+     - Vai trò: "Người xem" (Viewer).
+  4. Nhấn [Sao chép đường liên kết] (Copy link), link sẽ có dạng:
+       https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing
+  5. Mở ứng dụng -> tab [Kho Bản Vẽ PDF] -> nhấn [+ Thêm bản vẽ PDF (Google Drive)]:
+     - Dán link vừa copy vào ô "Đường link chia sẻ Google Drive".
+     - Ứng dụng sẽ TỰ ĐỘNG nhận diện File ID và chuyển sang dạng `/preview`.
+     - Nhập Tên bản vẽ, Mã hiệu (KT-01, KC-02...), chọn Bộ môn và Giai đoạn liên kết
+       -> nhấn [Lưu bản vẽ PDF].
+  6. Từ lúc đó, cả Người A và Người B chỉ cần bấm vào bản vẽ (ở Kho PDF hoặc ngay
+     trong từng Giai đoạn) là xem trực tiếp PDF ngay bên trong giao diện ứng dụng!
+
+
+================================================================================
+PHẦN 4: ĐƯA LÊN GITHUB PAGES & ĐỒNG BỘ THỜI GIAN THỰC NGƯỜI A <-> NGƯỜI B
+================================================================================
+
+  1. Đẩy toàn bộ các tệp trong thư mục `QuanLyXayDungNhaPho` lên GitHub Repository
+     (đảm bảo `index.html` nằm ở thư mục gốc của repo).
+  2. Vào [Settings] -> [Pages] -> Branch `main` -> `/ (root)` -> [Save].
+  3. Người A mở link GitHub Pages trên máy tính, Người B mở trên điện thoại ->
+     Cùng đăng nhập bằng đúng Mã dự án + Mật khẩu.
+  4. Góc trên bên phải hiện chấm xanh [● Firestore Real-time]:
+     - Người B chụp ảnh nghiệm thu ngoài công trường -> ảnh tự nén < 150 KB, đẩy
+       vào Firestore -> 1-2 giây sau tự hiện ngay trên máy tính Người A không cần F5!
+     - Vào tab [Đồng bộ & Sao lưu] -> bấm [Xuất dữ liệu sao lưu (.json)] bất cứ
+       lúc nào để lưu dự phòng trọn bộ số liệu, ảnh và link PDF về máy tính.
+
+================================================================================

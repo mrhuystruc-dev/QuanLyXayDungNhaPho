@@ -116,46 +116,68 @@
     state.activePhotoObjectUrls = [];
   }
 
-  // Nén ảnh thông minh (giữ sắc nét 1600px, giảm dung lượng ảnh điện thoại 10MB -> ~300KB)
-  function compressImageFile(file, maxDimension = 1600, quality = 0.84) {
-    return new Promise((resolve) => {
+  // Nén ảnh bằng Canvas trên trình duyệt: chiều rộng tối đa 900px, JPEG 0.65 -> Base64 dưới 150 KB để lưu mượt trong Firestore
+  function compressImageFile(file) {
+    const cfg = (window.APP_CONFIG && window.APP_CONFIG.imageCompression) || {};
+    const maxWidth = cfg.maxWidth || 900;
+    const baseQuality = cfg.quality || 0.65;
+    const maxBytes = cfg.maxBytes || 150 * 1024;
+
+    return new Promise((resolve, reject) => {
       if (!file || !file.type.startsWith('image/')) {
-        resolve(file);
+        reject(new Error('Tệp không phải hình ảnh hợp lệ.'));
         return;
       }
       const reader = new FileReader();
       reader.onload = (e) => {
         const img = new Image();
         img.onload = () => {
-          let { width, height } = img;
-          if (width <= maxDimension && height <= maxDimension && file.size < 650 * 1024) {
-            resolve(file);
-            return;
+          let targetW = img.width;
+          let targetH = img.height;
+          if (targetW > maxWidth) {
+            targetH = Math.round((targetH * maxWidth) / targetW);
+            targetW = maxWidth;
           }
-          if (width > height && width > maxDimension) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else if (height >= width && height > maxDimension) {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
+
+          const renderToBase64 = (w, h, q) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', q);
+            const base64Body = dataUrl.split(',')[1] || '';
+            const approxBytes = Math.round((base64Body.length * 3) / 4);
+            return { dataUrl, size: approxBytes, mimeType: 'image/jpeg', width: w, height: h };
+          };
+
+          // Bước 1: đúng thông số chuẩn 900px, JPEG 0.65
+          let result = renderToBase64(targetW, targetH, baseQuality);
+
+          // Nếu ảnh chi tiết phức tạp vẫn > 150 KB, hạ nhẹ chất lượng / kích thước để luôn đảm bảo < 150 KB
+          let q = baseQuality;
+          let scaleFactor = 1.0;
+          let attempts = 0;
+          while (result.size > maxBytes && attempts < 5) {
+            attempts++;
+            if (q > 0.45) {
+              q = +(q - 0.1).toFixed(2);
+            } else {
+              scaleFactor *= 0.85;
+              targetW = Math.max(480, Math.round(targetW * scaleFactor));
+              targetH = Math.max(360, Math.round(targetH * scaleFactor));
+            }
+            result = renderToBase64(targetW, targetH, q);
           }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          canvas.toBlob(
-            (blob) => {
-              resolve(blob || file);
-            },
-            'image/jpeg',
-            quality
-          );
+
+          resolve(result);
         };
-        img.onerror = () => resolve(file);
+        img.onerror = () => reject(new Error('Không thể đọc hình ảnh này.'));
         img.src = e.target.result;
       };
-      reader.onerror = () => resolve(file);
+      reader.onerror = () => reject(new Error('Lỗi đọc tệp ảnh từ thiết bị.'));
       reader.readAsDataURL(file);
     });
   }
@@ -259,9 +281,13 @@
     const metaEl = document.getElementById('headerProjectMeta');
     if (nameEl) nameEl.textContent = p.name || 'Quản lý xây dựng nhà phố';
     if (metaEl) {
-      const parts = [p.scale, p.address, p.contractor ? 'Nhà thầu: ' + p.contractor : null].filter(
-        Boolean
-      );
+      const session = window.DataService.getSession();
+      const parts = [
+        session?.projectCode ? 'Mã: ' + session.projectCode : null,
+        session?.userName ? '👤 ' + session.userName : null,
+        p.scale,
+        p.address
+      ].filter(Boolean);
       metaEl.textContent = parts.join(' · ') || 'Quản lý chi phí · Nghiệm thu hình ảnh · Bản vẽ PDF';
     }
     const navCount = document.getElementById('navPdfCount');
@@ -586,10 +612,10 @@
     document.getElementById('saveStageNoteBtn')?.addEventListener('click', async () => {
       const val = document.getElementById('stageNoteTextarea')?.value || '';
       stage.transitionNote = val.trim();
-      await window.ConstructionDB.put('stages', stage);
+      await window.DataService.saveStage(stage);
       state.editingStageNoteId = null;
       renderActiveStage();
-      showToast('Đã lưu ghi chú kỹ thuật chuyển giai đoạn.', 'success');
+      showToast('Đã lưu & đồng bộ ghi chú kỹ thuật chuyển giai đoạn.', 'success');
     });
 
     // Mở trực tiếp PDF từ chip gắn kèm
@@ -942,7 +968,7 @@
     }
 
     item.status = newStatus;
-    await window.ConstructionDB.put('items', item);
+    await window.DataService.saveItem(item);
     renderDashboard();
     renderStageStepper();
     renderActiveStage();
@@ -1060,14 +1086,16 @@
       linkedPdfIds
     };
 
-    await window.ConstructionDB.put('items', record);
+    await window.DataService.saveItem(record);
 
     if (existing) {
       const idx = state.items.findIndex((i) => i.id === existing.id);
       if (idx >= 0) state.items[idx] = record;
       showToast('Đã cập nhật hạng mục công việc.', 'success');
     } else {
-      state.items.push(record);
+      if (!state.items.some((i) => i.id === record.id)) {
+        state.items.push(record);
+      }
       if (state.activeStageId !== 'all') {
         state.activeStageId = stageId;
       }
@@ -1088,11 +1116,8 @@
         : `Bạn có chắc chắn muốn xóa hạng mục "${item.name}"?`;
     if (!confirm(msg)) return;
 
-    await window.ConstructionDB.remove('items', itemId);
     const itemPhotos = state.photos.filter((p) => p.itemId === itemId);
-    for (const ph of itemPhotos) {
-      await window.ConstructionDB.remove('photos', ph.id);
-    }
+    await window.DataService.deleteItem(itemId, itemPhotos);
 
     state.items = state.items.filter((i) => i.id !== itemId);
     state.photos = state.photos.filter((p) => p.itemId !== itemId);
@@ -1175,8 +1200,8 @@
     const urlById = new Map();
     grid.innerHTML = itemPhotos
       .map((ph) => {
-        const url = ph.blob ? URL.createObjectURL(ph.blob) : ph.dataUrl || '';
-        if (ph.blob) state.activePhotoObjectUrls.push(url);
+        const url = ph.downloadUrl || (ph.blob ? URL.createObjectURL(ph.blob) : ph.dataUrl || '');
+        if (!ph.downloadUrl && ph.blob) state.activePhotoObjectUrls.push(url);
         urlById.set(ph.id, url);
         return `
           <div class="photo-card" data-photo-card="${ph.id}">
@@ -1201,7 +1226,7 @@
                 aria-label="Mô tả ảnh"
               />
               <div class="photo-card-actions">
-                <span class="text-muted-sm">${formatBytes(ph.size)}</span>
+                <span class="text-muted-sm">${formatBytes(ph.size)}${ph.uploadedBy ? ' · ' + escapeHtml(ph.uploadedBy) : ''}</span>
                 <div class="row-actions">
                   <button type="button" class="btn-icon" data-view-photo="${ph.id}" title="Phóng to">🔍</button>
                   <button type="button" class="btn-icon danger" data-delete-photo="${ph.id}" title="Xóa ảnh">🗑</button>
@@ -1227,7 +1252,7 @@
         const ph = state.photos.find((p) => p.id === inp.getAttribute('data-photo-caption-edit'));
         if (!ph) return;
         ph.caption = inp.value.trim();
-        await window.ConstructionDB.put('photos', ph);
+        await window.DataService.updatePhoto(ph);
         showToast('Đã cập nhật mô tả ảnh.', 'success');
       });
     });
@@ -1237,7 +1262,7 @@
         const ph = state.photos.find((p) => p.id === inp.getAttribute('data-photo-date-edit'));
         if (!ph) return;
         ph.capturedDate = inp.value;
-        await window.ConstructionDB.put('photos', ph);
+        await window.DataService.updatePhoto(ph);
         renderPhotosModalBody();
       });
     });
@@ -1246,7 +1271,9 @@
       btn.addEventListener('click', async () => {
         if (!confirm('Xóa ảnh nghiệm thu này?')) return;
         const phId = btn.getAttribute('data-delete-photo');
-        await window.ConstructionDB.remove('photos', phId);
+        const ph = state.photos.find((p) => p.id === phId);
+        if (!ph) return;
+        await window.DataService.deletePhoto(ph);
         state.photos = state.photos.filter((p) => p.id !== phId);
         renderPhotosModalBody();
         renderDashboard();
@@ -1256,37 +1283,79 @@
     });
   }
 
+  function setPhotoUploadProgress(visible, pct, text) {
+    const wrap = document.getElementById('photoUploadProgressWrap');
+    const fill = document.getElementById('photoUploadProgressFill');
+    const txt = document.getElementById('photoUploadProgressText');
+    if (!wrap) return;
+    wrap.classList.toggle('hidden', !visible);
+    if (fill) fill.style.width = `${pct}%`;
+    if (txt) txt.textContent = text || '';
+  }
+
   async function handlePhotoFilesSelected(fileList) {
     if (!fileList || fileList.length === 0 || !state.activePhotoItemId) return;
     const capturedDate = document.getElementById('photoCaptureDate')?.value || todayIso();
     const caption = document.getElementById('photoCaptionInput')?.value.trim() || '';
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
 
+    const isCloud = window.DataService.getMode() === 'firebase';
     let addedCount = 0;
-    for (const file of Array.from(fileList)) {
-      if (!file.type.startsWith('image/')) continue;
-      const compressedBlob = await compressImageFile(file);
-      const photoRecord = {
-        id: generateId('photo'),
-        itemId: state.activePhotoItemId,
-        capturedDate,
-        caption: caption || file.name.replace(/\.[^.]+$/, ''),
-        fileName: file.name || `nghiem_thu_${Date.now()}.jpg`,
-        size: compressedBlob.size,
-        mimeType: compressedBlob.type || 'image/jpeg',
-        createdAt: new Date().toISOString(),
-        blob: compressedBlob
-      };
-      await window.ConstructionDB.put('photos', photoRecord);
-      state.photos.push(photoRecord);
-      addedCount++;
-    }
 
-    if (addedCount > 0) {
-      document.getElementById('photoCaptionInput').value = '';
-      renderPhotosModalBody();
-      renderDashboard();
-      renderItemsList();
-      showToast(`Đã lưu ${addedCount} ảnh nghiệm thu vào IndexedDB.`, 'success');
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setPhotoUploadProgress(
+          true,
+          Math.round(((i + 0.2) / files.length) * 100),
+          `Đang nén ảnh ${i + 1}/${files.length} (tối đa 900px, JPEG 0.65, <150 KB)...`
+        );
+        const compressed = await compressImageFile(file);
+        const photoMeta = {
+          id: generateId('photo'),
+          itemId: state.activePhotoItemId,
+          capturedDate,
+          caption: caption || file.name.replace(/\.[^.]+$/, ''),
+          fileName: file.name || `nghiem_thu_${Date.now()}.jpg`,
+          size: compressed.size,
+          mimeType: compressed.mimeType || 'image/jpeg',
+          createdAt: new Date().toISOString()
+        };
+
+        const saved = await window.DataService.uploadPhoto(photoMeta, compressed, (pct) => {
+          setPhotoUploadProgress(
+            true,
+            pct,
+            isCloud
+              ? `Đang đồng bộ ảnh ${i + 1}/${files.length} lên Firestore (${formatBytes(compressed.size)})... ${pct}%`
+              : `Đang lưu ảnh ${i + 1}/${files.length} (${formatBytes(compressed.size)})... ${pct}%`
+          );
+        });
+
+        if (!state.photos.some((p) => p.id === saved.id)) {
+          state.photos.push(saved);
+        }
+        addedCount++;
+      }
+
+      if (addedCount > 0) {
+        document.getElementById('photoCaptionInput').value = '';
+        renderPhotosModalBody();
+        renderDashboard();
+        renderItemsList();
+        showToast(
+          isCloud
+            ? `Đã nén nhẹ (<150 KB) và đồng bộ ${addedCount} ảnh lên Firestore!`
+            : `Đã nén nhẹ (<150 KB) và lưu ${addedCount} ảnh nghiệm thu.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      console.error('Lỗi tải ảnh nghiệm thu:', err);
+      showToast('Lỗi khi tải ảnh lên: ' + (err.message || err), 'error');
+    } finally {
+      setPhotoUploadProgress(false, 0, '');
     }
   }
 
@@ -1300,6 +1369,8 @@
     dateEl.textContent = `Ngày chụp: ${formatDateVi(photoRecord.capturedDate)}`;
     capEl.textContent = photoRecord.caption || photoRecord.fileName || '';
     dlBtn.href = objectUrl || '#';
+    dlBtn.target = photoRecord.downloadUrl ? '_blank' : '';
+    dlBtn.rel = 'noopener noreferrer';
     dlBtn.download = photoRecord.fileName || 'anh_nghiem_thu.jpg';
     openModal('lightboxModal');
   }
@@ -1387,21 +1458,25 @@
           (s) => (s.linkedPdfIds || []).includes(pdf.id) || (pdf.stageIds || []).includes(s.id)
         );
 
+        const isDrive = pdf.sourceType === 'gdrive' || (pdf.previewUrl && pdf.previewUrl.includes('drive.google.com'));
+        const metaSizeStr = isDrive ? 'Google Drive (/preview)' : pdf.fileSize ? formatBytes(pdf.fileSize) : 'Link PDF';
+
         return `
           <article class="pdf-card">
             <div>
               <div class="pdf-card-top">
                 <div class="pdf-icon-box" aria-hidden="true">
                   <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg>
-                  <span>PDF</span>
+                  <span>${isDrive ? 'DRIVE' : 'PDF'}</span>
                 </div>
                 <div style="min-width:0;flex:1;">
                   <h4 class="pdf-card-title">${escapeHtml(pdf.title)}</h4>
                   <div class="text-muted-sm">
-                    ${pdf.code ? `<strong>${escapeHtml(pdf.code)}</strong> · ` : ''}${formatBytes(pdf.fileSize)} · ${formatDateVi(pdf.uploadedAt)}
+                    ${pdf.code ? `<strong>${escapeHtml(pdf.code)}</strong> · ` : ''}${metaSizeStr} · ${formatDateVi(pdf.uploadedAt)}
                   </div>
                   <div class="pdf-meta-tags">
                     <span class="pdf-cat-badge" style="background:${cat.bg};color:${cat.color};">${escapeHtml(cat.label)}</span>
+                    ${isDrive ? '<span class="pdf-source-badge">🔗 Google Drive</span>' : ''}
                     ${linkedStageObjs
                       .map((s) => `<span class="pdf-stage-tag">${escapeHtml(s.code)}</span>`)
                       .join('')}
@@ -1444,14 +1519,50 @@
 
   async function openPdfById(pdfId) {
     let pdf = state.pdfs.find((p) => p.id === pdfId);
-    if (!pdf || !pdf.blob) {
-      pdf = await window.ConstructionDB.getById('pdfs', pdfId);
+    if (!pdf || (!pdf.blob && !pdf.dataUrl && !pdf.previewUrl && !pdf.originalUrl)) {
+      if (window.DataService.getMode() === 'local') {
+        pdf = await window.ConstructionDB.getById('pdfs', pdfId);
+      }
     }
     if (!pdf) {
-      showToast('Không tìm thấy file bản vẽ PDF này.', 'error');
+      showToast('Không tìm thấy bản vẽ PDF này.', 'error');
       return;
     }
     window.InAppPdfViewer.open(pdf);
+  }
+
+  let currentPdfSourceMode = 'gdrive';
+
+  function setPdfSourceMode(sourceMode) {
+    currentPdfSourceMode = sourceMode === 'file' ? 'file' : 'gdrive';
+    document.getElementById('pdfSourceDriveBtn')?.classList.toggle('active', currentPdfSourceMode === 'gdrive');
+    document.getElementById('pdfSourceFileBtn')?.classList.toggle('active', currentPdfSourceMode === 'file');
+    document.getElementById('pdfDriveLinkGroup')?.classList.toggle('hidden', currentPdfSourceMode !== 'gdrive');
+    document.getElementById('pdfFilePickerGroup')?.classList.toggle('hidden', currentPdfSourceMode !== 'file');
+  }
+
+  function updateDriveUrlPreviewStatus() {
+    const input = document.getElementById('pdfDriveUrlInput');
+    const statusEl = document.getElementById('pdfDriveUrlStatus');
+    if (!input || !statusEl) return;
+    const val = input.value.trim();
+    if (!val) {
+      statusEl.className = 'drive-url-status';
+      statusEl.innerHTML =
+        '💡 Trên Google Drive, bấm chuột phải vào file PDF → <strong>Chia sẻ</strong> → chọn <strong>"Bất kỳ ai có đường liên kết đều có thể xem"</strong> → Sao chép liên kết và dán vào đây. Ứng dụng sẽ tự chuyển sang dạng <code>/preview</code> để xem trực tiếp.';
+      return;
+    }
+    const parsed = window.DataService.parseDriveOrPdfUrl(val);
+    if (parsed.valid && parsed.sourceType === 'gdrive') {
+      statusEl.className = 'drive-url-status ok';
+      statusEl.innerHTML = `✓ Đã nhận diện link Google Drive (ID: <code>${escapeHtml(parsed.driveFileId)}</code>) → Tự động nhúng xem trực tiếp qua <code>/preview</code>!`;
+    } else if (parsed.valid) {
+      statusEl.className = 'drive-url-status ok';
+      statusEl.innerHTML = '✓ Đã nhận diện đường link PDF trực tiếp → Sẵn sàng nhúng xem trên ứng dụng.';
+    } else {
+      statusEl.className = 'drive-url-status error';
+      statusEl.textContent = '⚠ ' + parsed.message;
+    }
   }
 
   function openPdfUploadModal(editPdfId = null, preselectStageId = null) {
@@ -1461,18 +1572,33 @@
     const pdf = editPdfId ? state.pdfs.find((p) => p.id === editPdfId) : null;
     document.getElementById('pdfUploadModalTitle').textContent = pdf
       ? 'Chỉnh sửa thông tin bản vẽ PDF'
-      : 'Tải lên bản vẽ PDF mới';
+      : 'Thêm bản vẽ PDF (Google Drive)';
 
     document.getElementById('pdfEditId').value = pdf ? pdf.id : '';
-    document.getElementById('pdfFilePickerGroup').style.display = pdf ? 'none' : 'flex';
-    document.getElementById('pdfFileInput').required = !pdf;
+    const isEditingEmbedded = !!(pdf && pdf.sourceType === 'embedded');
+    document.getElementById('pdfSourceModeGroup').classList.toggle('hidden', !!pdf);
+
+    if (pdf) {
+      if (isEditingEmbedded) {
+        document.getElementById('pdfDriveLinkGroup').classList.add('hidden');
+        document.getElementById('pdfFilePickerGroup').classList.add('hidden');
+      } else {
+        setPdfSourceMode('gdrive');
+        document.getElementById('pdfDriveUrlInput').value = pdf.originalUrl || pdf.previewUrl || '';
+      }
+    } else {
+      setPdfSourceMode('gdrive');
+      document.getElementById('pdfDriveUrlInput').value = '';
+    }
+
     document.getElementById('pdfFileSelectedName').textContent =
-      'Nhấn chọn file PDF hoặc kéo thả vào đây';
+      'Nhấn chọn file PDF nhỏ (<600 KB) hoặc kéo thả vào đây';
 
     document.getElementById('pdfTitleInput').value = pdf ? pdf.title : '';
     document.getElementById('pdfCodeInput').value = pdf ? pdf.code || '' : '';
     document.getElementById('pdfCategoryInput').value = pdf ? pdf.category : 'kien_truc';
     document.getElementById('pdfNotesInput').value = pdf ? pdf.notes || '' : '';
+    updateDriveUrlPreviewStatus();
 
     const checkedStages = new Set(pdf ? pdf.stageIds || [] : []);
     if (pdf) {
@@ -1498,6 +1624,18 @@
     openModal('pdfUploadModal');
   }
 
+  function setPdfUploadProgress(visible, pct, text) {
+    const wrap = document.getElementById('pdfUploadProgressWrap');
+    const fill = document.getElementById('pdfUploadProgressFill');
+    const txt = document.getElementById('pdfUploadProgressText');
+    const btn = document.getElementById('pdfUploadSubmitBtn');
+    if (!wrap) return;
+    wrap.classList.toggle('hidden', !visible);
+    if (fill) fill.style.width = `${pct}%`;
+    if (txt) txt.textContent = text || '';
+    if (btn) btn.disabled = visible;
+  }
+
   async function handlePdfUploadSubmit(e) {
     e.preventDefault();
     const editId = document.getElementById('pdfEditId').value;
@@ -1509,65 +1647,142 @@
     const code = document.getElementById('pdfCodeInput').value.trim();
     const category = document.getElementById('pdfCategoryInput').value;
     const notes = document.getElementById('pdfNotesInput').value.trim();
+    const isCloud = window.DataService.getMode() === 'firebase';
 
     let pdfRecord;
-    if (editId) {
-      const existing = state.pdfs.find((p) => p.id === editId);
-      if (!existing) return;
-      pdfRecord = {
-        ...existing,
-        title,
-        code,
-        category,
-        stageIds: selectedStageIds,
-        notes
-      };
-      await window.ConstructionDB.put('pdfs', pdfRecord);
-      const idx = state.pdfs.findIndex((p) => p.id === editId);
-      if (idx >= 0) state.pdfs[idx] = pdfRecord;
-    } else {
-      const fileInput = document.getElementById('pdfFileInput');
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) {
-        showToast('Vui lòng chọn một file PDF.', 'warning');
-        return;
-      }
-      if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-        showToast('Chỉ hỗ trợ định dạng file .PDF.', 'error');
-        return;
-      }
+    try {
+      if (editId) {
+        const existing = state.pdfs.find((p) => p.id === editId);
+        if (!existing) return;
 
-      pdfRecord = {
-        id: generateId('pdf'),
-        title: title || file.name.replace(/\.pdf$/i, ''),
-        code,
-        category,
-        stageIds: selectedStageIds,
-        notes,
-        fileName: file.name,
-        fileSize: file.size,
-        blob: file,
-        uploadedAt: new Date().toISOString()
-      };
-      await window.ConstructionDB.put('pdfs', pdfRecord);
-      state.pdfs.push(pdfRecord);
-    }
+        let linkFields = {};
+        if (existing.sourceType !== 'embedded') {
+          const rawUrl = document.getElementById('pdfDriveUrlInput').value.trim();
+          const parsed = window.DataService.parseDriveOrPdfUrl(rawUrl);
+          if (!parsed.valid) {
+            showToast(parsed.message, 'warning');
+            return;
+          }
+          linkFields = {
+            sourceType: parsed.sourceType,
+            driveFileId: parsed.driveFileId,
+            originalUrl: parsed.originalUrl,
+            previewUrl: parsed.previewUrl,
+            downloadUrl: parsed.downloadUrl,
+            viewUrl: parsed.viewUrl
+          };
+        }
 
-    // Đồng bộ linkedPdfIds trên từng giai đoạn
-    for (const st of state.stages) {
-      const set = new Set(st.linkedPdfIds || []);
-      if (selectedStageIds.includes(st.id)) {
-        set.add(pdfRecord.id);
+        pdfRecord = {
+          ...existing,
+          ...linkFields,
+          title,
+          code,
+          category,
+          stageIds: selectedStageIds,
+          notes
+        };
+        await window.DataService.updatePdf(pdfRecord);
+        const idx = state.pdfs.findIndex((p) => p.id === editId);
+        if (idx >= 0) state.pdfs[idx] = pdfRecord;
+      } else if (currentPdfSourceMode === 'gdrive') {
+        const rawUrl = document.getElementById('pdfDriveUrlInput').value.trim();
+        const parsed = window.DataService.parseDriveOrPdfUrl(rawUrl);
+        if (!parsed.valid) {
+          showToast(parsed.message, 'warning');
+          return;
+        }
+
+        const pdfMeta = {
+          id: generateId('pdf'),
+          title: title || 'Bản vẽ Google Drive',
+          code,
+          category,
+          stageIds: selectedStageIds,
+          notes,
+          sourceType: parsed.sourceType,
+          driveFileId: parsed.driveFileId,
+          originalUrl: parsed.originalUrl,
+          previewUrl: parsed.previewUrl,
+          downloadUrl: parsed.downloadUrl,
+          viewUrl: parsed.viewUrl,
+          fileName: (title || 'ban_ve') + '.pdf',
+          fileSize: 0,
+          uploadedAt: new Date().toISOString()
+        };
+
+        setPdfUploadProgress(true, 45, 'Đang lưu & đồng bộ link bản vẽ vào Firestore...');
+        pdfRecord = await window.DataService.uploadPdf(pdfMeta, null, (pct) => {
+          setPdfUploadProgress(true, pct, `Đang đồng bộ... ${pct}%`);
+        });
+
+        if (!state.pdfs.some((p) => p.id === pdfRecord.id)) {
+          state.pdfs.push(pdfRecord);
+        }
       } else {
-        set.delete(pdfRecord.id);
-      }
-      st.linkedPdfIds = Array.from(set);
-      await window.ConstructionDB.put('stages', st);
-    }
+        const fileInput = document.getElementById('pdfFileInput');
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          showToast('Vui lòng chọn một file PDF nhỏ hoặc chuyển sang chế độ dán Link Google Drive.', 'warning');
+          return;
+        }
+        if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+          showToast('Chỉ hỗ trợ định dạng file .PDF.', 'error');
+          return;
+        }
 
-    closeModal('pdfUploadModal');
-    renderAll();
-    showToast(editId ? 'Đã cập nhật bản vẽ PDF.' : 'Đã tải lên bản vẽ PDF thành công!', 'success');
+        const pdfMeta = {
+          id: generateId('pdf'),
+          title: title || file.name.replace(/\.pdf$/i, ''),
+          code,
+          category,
+          stageIds: selectedStageIds,
+          notes,
+          sourceType: 'embedded',
+          fileName: file.name,
+          fileSize: file.size,
+          uploadedAt: new Date().toISOString()
+        };
+
+        setPdfUploadProgress(true, 25, isCloud ? 'Đang lưu file PDF nhỏ vào Firestore...' : 'Đang lưu bản vẽ PDF...');
+        pdfRecord = await window.DataService.uploadPdf(pdfMeta, file, (pct) => {
+          setPdfUploadProgress(true, pct, `Đang lưu... ${pct}%`);
+        });
+
+        if (!state.pdfs.some((p) => p.id === pdfRecord.id)) {
+          state.pdfs.push(pdfRecord);
+        }
+      }
+
+      // Đồng bộ linkedPdfIds trên từng giai đoạn
+      for (const st of state.stages) {
+        const set = new Set(st.linkedPdfIds || []);
+        const hadIt = set.has(pdfRecord.id);
+        const shouldHave = selectedStageIds.includes(st.id);
+        if (hadIt !== shouldHave) {
+          if (shouldHave) set.add(pdfRecord.id);
+          else set.delete(pdfRecord.id);
+          st.linkedPdfIds = Array.from(set);
+          await window.DataService.saveStage(st);
+        }
+      }
+
+      closeModal('pdfUploadModal');
+      renderAll();
+      showToast(
+        editId
+          ? 'Đã cập nhật bản vẽ PDF.'
+          : isCloud
+            ? 'Đã lưu & đồng bộ bản vẽ PDF lên Firestore!'
+            : 'Đã thêm bản vẽ PDF thành công!',
+        'success'
+      );
+    } catch (err) {
+      console.error('Lỗi lưu PDF:', err);
+      showToast('Không thể lưu bản vẽ PDF: ' + (err.message || err), 'error');
+    } finally {
+      setPdfUploadProgress(false, 0, '');
+    }
   }
 
   async function deletePdf(pdfId) {
@@ -1575,20 +1790,20 @@
     if (!pdf) return;
     if (!confirm(`Xóa bản vẽ "${pdf.title}" khỏi kho PDF?`)) return;
 
-    await window.ConstructionDB.remove('pdfs', pdfId);
+    await window.DataService.deletePdf(pdf);
     state.pdfs = state.pdfs.filter((p) => p.id !== pdfId);
 
     // Gỡ liên kết ở stages và items
     for (const st of state.stages) {
       if ((st.linkedPdfIds || []).includes(pdfId)) {
         st.linkedPdfIds = st.linkedPdfIds.filter((id) => id !== pdfId);
-        await window.ConstructionDB.put('stages', st);
+        await window.DataService.saveStage(st);
       }
     }
     for (const it of state.items) {
       if ((it.linkedPdfIds || []).includes(pdfId)) {
         it.linkedPdfIds = it.linkedPdfIds.filter((id) => id !== pdfId);
-        await window.ConstructionDB.put('items', it);
+        await window.DataService.saveItem(it);
       }
     }
 
@@ -1597,30 +1812,36 @@
   }
 
   async function createSamplePdfNow() {
-    const blob = window.createSampleBlueprintPdfBlob();
-    const record = {
-      id: generateId('pdf'),
-      title: 'Bản vẽ mẫu nhà phố 5m × 20m (Kiến trúc & Mặt cắt)',
-      code: 'KT-MAU',
-      category: 'kien_truc',
-      stageIds: ['stage_2', 'stage_3'],
-      notes: 'Bản vẽ PDF vector mẫu 2 trang để dùng thử trực tiếp tính năng xem, phóng to/thu nhỏ, xoay trang.',
-      fileName: 'BanVe_Mau_NhaPho_5x20m.pdf',
-      fileSize: blob.size,
-      blob,
-      uploadedAt: new Date().toISOString()
-    };
-    await window.ConstructionDB.put('pdfs', record);
-    state.pdfs.push(record);
-    for (const stId of ['stage_2', 'stage_3']) {
-      const st = state.stages.find((s) => s.id === stId);
-      if (st) {
-        st.linkedPdfIds = Array.from(new Set([...(st.linkedPdfIds || []), record.id]));
-        await window.ConstructionDB.put('stages', st);
+    try {
+      const blob = window.createSampleBlueprintPdfBlob();
+      const meta = {
+        id: generateId('pdf'),
+        title: 'Bản vẽ mẫu nhà phố 5m × 20m (Kiến trúc & Mặt cắt)',
+        code: 'KT-MAU',
+        category: 'kien_truc',
+        stageIds: ['stage_2', 'stage_3'],
+        notes: 'Bản vẽ PDF vector mẫu 2 trang để dùng thử trực tiếp tính năng xem, phóng to/thu nhỏ, xoay trang.',
+        fileName: 'BanVe_Mau_NhaPho_5x20m.pdf',
+        fileSize: blob.size,
+        uploadedAt: new Date().toISOString()
+      };
+      const record = await window.DataService.uploadPdf(meta, blob);
+      if (!state.pdfs.some((p) => p.id === record.id)) {
+        state.pdfs.push(record);
       }
+      for (const stId of ['stage_2', 'stage_3']) {
+        const st = state.stages.find((s) => s.id === stId);
+        if (st) {
+          st.linkedPdfIds = Array.from(new Set([...(st.linkedPdfIds || []), record.id]));
+          await window.DataService.saveStage(st);
+        }
+      }
+      renderAll();
+      showToast('Đã tạo bản vẽ PDF mẫu! Nhấn "Xem trực tiếp PDF" để mở ngay.', 'success');
+    } catch (err) {
+      console.error(err);
+      showToast('Không thể tạo PDF mẫu: ' + (err.message || err), 'error');
     }
-    renderAll();
-    showToast('Đã tạo bản vẽ PDF mẫu! Nhấn "Xem trực tiếp PDF" để mở ngay.', 'success');
   }
 
   function openLinkStagePdfModal(stageId) {
@@ -1664,17 +1885,18 @@
     ).map((cb) => cb.value);
 
     stage.linkedPdfIds = checkedIds;
-    await window.ConstructionDB.put('stages', stage);
+    await window.DataService.saveStage(stage);
 
     for (const pdf of state.pdfs) {
       const sSet = new Set(pdf.stageIds || []);
-      if (checkedIds.includes(pdf.id)) {
-        sSet.add(stageId);
-      } else {
-        sSet.delete(stageId);
+      const had = sSet.has(stageId);
+      const want = checkedIds.includes(pdf.id);
+      if (had !== want) {
+        if (want) sSet.add(stageId);
+        else sSet.delete(stageId);
+        pdf.stageIds = Array.from(sSet);
+        await window.DataService.updatePdf(pdf);
       }
-      pdf.stageIds = Array.from(sSet);
-      await window.ConstructionDB.put('pdfs', pdf);
     }
 
     closeModal('linkStagePdfModal');
@@ -1708,7 +1930,7 @@
       targetEndDate: document.getElementById('projEndDate').value,
       updatedAt: new Date().toISOString()
     };
-    await window.ConstructionDB.put('meta', state.project);
+    await window.DataService.saveProject(state.project);
     closeModal('projectModal');
     renderHeader();
     showToast('Đã cập nhật thông tin công trình.', 'success');
@@ -1717,39 +1939,67 @@
   // ==================== SAO LƯU, KHÔI PHỤC, EXCEL CSV ====================
   async function renderStorageStats() {
     const body = document.getElementById('storageStatsBody');
+    const badge = document.getElementById('storageModeBadge');
     if (!body) return;
-    const stats = await window.ConstructionDB.getStorageStats();
-    let quotaRow = '';
-    if (stats.quotaInfo && stats.quotaInfo.quota) {
+    const stats = await window.DataService.getStorageStats(state);
+    const session = window.DataService.getSession();
+    const isCloud = stats.mode === 'firebase';
+
+    if (badge) {
+      badge.textContent = isCloud ? 'Firestore Spark Miễn phí' : 'Cục bộ (IndexedDB)';
+      badge.className = `badge-soft ${isCloud ? 'badge-ok' : 'badge-warn'}`;
+    }
+
+    let extraRow = '';
+    if (isCloud) {
+      extraRow = `
+        <div class="storage-stat-row">
+          <span>Firebase Project ID</span>
+          <strong>${escapeHtml(stats.projectId)}</strong>
+        </div>
+      `;
+    } else if (stats.quotaInfo && stats.quotaInfo.quota) {
       const used = formatBytes(stats.quotaInfo.usage || stats.totalMediaBytes);
       const quota = formatBytes(stats.quotaInfo.quota);
-      quotaRow = `
+      extraRow = `
         <div class="storage-stat-row">
-          <span>Hạn mức trình duyệt cấp cho ứng dụng</span>
+          <span>Hạn mức trình duyệt cấp</span>
           <strong>${used} / ${quota}</strong>
         </div>
       `;
     }
+
     body.innerHTML = `
       <div class="storage-stat-list">
         <div class="storage-stat-row">
-          <span>Cơ sở dữ liệu</span>
-          <strong>IndexedDB (QuanLyXayDungNhaPhoDB)</strong>
+          <span>Chế độ đồng bộ</span>
+          <strong>${isCloud ? '☁️ Cloud Firestore (Không dùng Storage — 0đ)' : '💾 Cục bộ (Chưa dán firebaseConfig)'}</strong>
+        </div>
+        <div class="storage-stat-row">
+          <span>Mã công trình / Tài khoản</span>
+          <strong>${escapeHtml(session?.projectCode || '—')} · ${escapeHtml(session?.userName || '—')}</strong>
         </div>
         <div class="storage-stat-row">
           <span>Tổng số hạng mục chi phí</span>
           <strong>${stats.itemCount} hạng mục (6 giai đoạn)</strong>
         </div>
         <div class="storage-stat-row">
-          <span>Kho ảnh nghiệm thu</span>
+          <span>Kho ảnh nghiệm thu (Base64 &lt;150KB/ảnh)</span>
           <strong>${stats.photoCount} ảnh (${formatBytes(stats.photoBytes)})</strong>
         </div>
         <div class="storage-stat-row">
           <span>Kho bản vẽ PDF</span>
-          <strong>${stats.pdfCount} file (${formatBytes(stats.pdfBytes)})</strong>
+          <strong>${stats.pdfCount} bản vẽ${stats.drivePdfCount ? ` (${stats.drivePdfCount} Google Drive)` : ''}</strong>
         </div>
-        ${quotaRow}
+        ${extraRow}
       </div>
+      ${
+        !isCloud
+          ? `<p class="help-text text-muted-sm" style="margin-top:12px;margin-bottom:0;">
+              💡 Để bật đồng bộ thời gian thực giữa Người A và Người B trên nhiều thiết bị, hãy làm theo hướng dẫn trong file <code>Huong_Dan_Cai_Dat_Firebase.txt</code> và dán <code>firebaseConfig</code> vào <code>js/firebaseConfig.js</code>.
+            </p>`
+          : ''
+      }
     `;
   }
 
@@ -1766,16 +2016,18 @@
   async function handleExportBackup() {
     try {
       setBackupProgress(true, 10, 'Đang đóng gói số liệu, ảnh nghiệm thu và bản vẽ PDF...');
-      const data = await window.ConstructionDB.exportBackup((pct) => {
-        setBackupProgress(true, Math.max(15, pct), `Đang mã hóa dữ liệu đính kèm... ${pct}%`);
+      const data = await window.DataService.exportBackup(state, (pct) => {
+        setBackupProgress(true, Math.max(15, pct), `Đang xuất dữ liệu đính kèm... ${pct}%`);
       });
 
+      const session = window.DataService.getSession();
+      const codePrefix = session?.projectCode ? session.projectCode + '_' : '';
       const jsonStr = JSON.stringify(data);
       const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `SaoLuu_XayDungNhaPho_${todayIso()}.json`;
+      a.download = `SaoLuu_${codePrefix}${todayIso()}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1792,9 +2044,12 @@
 
   async function handleRestoreBackup(file) {
     if (!file) return;
+    const isCloud = window.DataService.getMode() === 'firebase';
     if (
       !confirm(
-        'Khôi phục dữ liệu từ file sao lưu sẽ thay thế toàn bộ dữ liệu hiện tại trên trình duyệt này. Bạn có muốn tiếp tục?'
+        isCloud
+          ? 'Khôi phục dữ liệu từ file sao lưu sẽ ghi đè toàn bộ dữ liệu công trình trên Google Firebase (đồng bộ tới tất cả thành viên). Bạn có muốn tiếp tục?'
+          : 'Khôi phục dữ liệu từ file sao lưu sẽ thay thế toàn bộ dữ liệu hiện tại trên trình duyệt này. Bạn có muốn tiếp tục?'
       )
     ) {
       return;
@@ -1805,20 +2060,28 @@
       const text = await file.text();
       const parsed = JSON.parse(text);
 
-      await window.ConstructionDB.importBackup(parsed, (pct) => {
-        setBackupProgress(true, Math.max(20, pct), `Đang khôi phục ảnh & PDF vào IndexedDB... ${pct}%`);
+      await window.DataService.importBackup(parsed, (pct) => {
+        setBackupProgress(
+          true,
+          Math.max(20, pct),
+          isCloud
+            ? `Đang đồng bộ ảnh & PDF lên Google Firebase... ${pct}%`
+            : `Đang khôi phục ảnh & PDF vào IndexedDB... ${pct}%`
+        );
       });
 
-      const fresh = await window.ConstructionDB.loadAllData();
-      state.project = fresh.project;
-      state.stages = fresh.stages;
-      state.items = fresh.items;
-      state.photos = fresh.photos;
-      state.pdfs = fresh.pdfs;
-      state.activeStageId = state.stages[0]?.id || 'stage_1';
+      if (!isCloud) {
+        const fresh = await window.ConstructionDB.loadAllData();
+        state.project = fresh.project;
+        state.stages = fresh.stages;
+        state.items = fresh.items;
+        state.photos = fresh.photos;
+        state.pdfs = fresh.pdfs;
+        state.activeStageId = state.stages[0]?.id || 'stage_1';
+        renderAll();
+      }
 
       setBackupProgress(false, 100, '');
-      renderAll();
       renderStorageStats();
       showToast('Khôi phục toàn bộ dữ liệu, ảnh và bản vẽ PDF thành công!', 'success');
     } catch (err) {
@@ -1899,15 +2162,17 @@
     ) {
       return;
     }
-    await window.ConstructionDB.resetToDefault();
-    const fresh = await window.ConstructionDB.loadAllData();
-    state.project = fresh.project;
-    state.stages = fresh.stages;
-    state.items = fresh.items;
-    state.photos = fresh.photos;
-    state.pdfs = fresh.pdfs;
-    state.activeStageId = 'stage_1';
-    renderAll();
+    await window.DataService.resetToDefault();
+    if (window.DataService.getMode() === 'local') {
+      const fresh = await window.ConstructionDB.loadAllData();
+      state.project = fresh.project;
+      state.stages = fresh.stages;
+      state.items = fresh.items;
+      state.photos = fresh.photos;
+      state.pdfs = fresh.pdfs;
+      state.activeStageId = 'stage_1';
+      renderAll();
+    }
     renderStorageStats();
     showToast('Đã khôi phục dữ liệu mẫu mặc định.', 'info');
   }
@@ -2001,6 +2266,9 @@
     document.getElementById('openUploadPdfBtn')?.addEventListener('click', () => openPdfUploadModal(null));
     document.getElementById('createSamplePdfBtn')?.addEventListener('click', createSamplePdfNow);
     document.getElementById('pdfUploadForm')?.addEventListener('submit', handlePdfUploadSubmit);
+    document.getElementById('pdfSourceDriveBtn')?.addEventListener('click', () => setPdfSourceMode('gdrive'));
+    document.getElementById('pdfSourceFileBtn')?.addEventListener('click', () => setPdfSourceMode('file'));
+    document.getElementById('pdfDriveUrlInput')?.addEventListener('input', updateDriveUrlPreviewStatus);
     document.getElementById('pdfSearchInput')?.addEventListener('input', (e) => {
       state.pdfSearch = e.target.value;
       renderPdfRepository();
@@ -2066,26 +2334,184 @@
     });
     document.getElementById('exportCsvBtn')?.addEventListener('click', handleExportCsv);
     document.getElementById('resetDefaultBtn')?.addEventListener('click', handleResetDefault);
+
+    // Đăng nhập & Đăng xuất
+    document.getElementById('authLoginForm')?.addEventListener('submit', handleLoginSubmit);
+    document.getElementById('logoutBtn')?.addEventListener('click', handleLogout);
+    document.getElementById('togglePwdBtn')?.addEventListener('click', () => {
+      const inp = document.getElementById('loginPassword');
+      if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+  }
+
+  // ==================== ĐĂNG NHẬP CÔNG TRÌNH & ĐỒNG BỘ THỜI GIAN THỰC ====================
+  function updateSyncStatusPill(statusType, text) {
+    const pill = document.getElementById('syncStatusPill');
+    const txt = document.getElementById('syncStatusText');
+    if (!pill || !txt) return;
+    pill.className = `sync-status-pill ${statusType || ''}`;
+    txt.textContent = text || '';
+    pill.title = text || '';
+  }
+
+  function showAuthGate() {
+    document.getElementById('authGateScreen')?.classList.remove('hidden');
+    document.getElementById('appShell')?.classList.add('hidden');
+
+    const banner = document.getElementById('authCloudStatusBanner');
+    const isCloud = window.DataService.getMode() === 'firebase';
+    if (banner) {
+      banner.className = `auth-cloud-banner ${isCloud ? 'cloud' : 'local'}`;
+      banner.innerHTML = isCloud
+        ? `<span>☁️</span><div><strong>Đã kết nối Firebase Firestore (Gói Spark Miễn phí)</strong><br/>Đồng bộ thời gian thực số liệu, ảnh nén nhẹ (&lt;150 KB) &amp; bản vẽ Google Drive giữa các thiết bị.</div>`
+        : `<span>💾</span><div><strong>Chế độ chạy thử cục bộ (IndexedDB)</strong><br/>Chưa dán <code>firebaseConfig</code> thật trong <code>js/firebaseConfig.js</code>. Xem file <code>Huong_Dan_Cai_Dat_Firebase.txt</code> để bật đồng bộ đám mây.</div>`;
+    }
+
+    const hintEl = document.getElementById('authDefaultHint');
+    const cfg = window.APP_CONFIG || {};
+    const firstAccess = Array.isArray(cfg.accessList) ? cfg.accessList[0] : null;
+    if (hintEl && cfg.showDefaultHintOnLogin && firstAccess) {
+      hintEl.classList.remove('hidden');
+      hintEl.innerHTML = `
+        <strong>Cấu hình mặc định hiện tại (tùy chỉnh trong <code>js/firebaseConfig.js</code>):</strong><br/>
+        Mã dự án: <code>${escapeHtml(firstAccess.projectCode)}</code> &nbsp;|&nbsp; Mật khẩu: <code>${escapeHtml(firstAccess.password)}</code>
+      `;
+    } else if (hintEl) {
+      hintEl.classList.add('hidden');
+    }
+  }
+
+  async function enterAppWithSession(session) {
+    document.getElementById('authGateScreen')?.classList.add('hidden');
+    document.getElementById('appShell')?.classList.remove('hidden');
+
+    let lastRemoteToastAt = 0;
+
+    await window.DataService.connectProject(session.projectCode, {
+      onSyncStatus: (statusType, label) => {
+        updateSyncStatusPill(statusType, label);
+      },
+      onDataUpdate: (payload) => {
+        state.project = payload.project;
+        state.stages = payload.stages;
+        state.items = payload.items;
+        state.photos = payload.photos;
+        state.pdfs = payload.pdfs;
+
+        if (payload.isInitial) {
+          state.activeStageId = state.stages[0]?.id || 'stage_1';
+        }
+
+        renderAll();
+
+        // Nếu đang mở modal Ảnh nghiệm thu thì cập nhật ảnh mới tức thì (real-time)
+        if (state.activePhotoItemId && document.getElementById('photosModal')?.classList.contains('open')) {
+          renderPhotosModalBody();
+        }
+
+        // Hiện thông báo nhẹ khi người khác vừa cập nhật real-time
+        if (!payload.isInitial && !payload.fromLocal) {
+          const now = Date.now();
+          if (now - lastRemoteToastAt > 2500) {
+            lastRemoteToastAt = now;
+            const actor = payload.changeActor ? ` bởi ${payload.changeActor}` : '';
+            showToast(`🔄 Dữ liệu vừa được đồng bộ thời gian thực${actor}.`, 'info');
+          }
+        }
+      },
+      onError: (err) => {
+        showToast('Lỗi đồng bộ Firebase: ' + (err.message || err), 'error');
+      }
+    });
+  }
+
+  async function handleLoginSubmit(e) {
+    e.preventDefault();
+    const code = document.getElementById('loginProjectCode')?.value || '';
+    const pwd = document.getElementById('loginPassword')?.value || '';
+    const userName = document.getElementById('loginUserName')?.value || '';
+    const remember = document.getElementById('loginRemember')?.checked ?? true;
+    const errEl = document.getElementById('authErrorMsg');
+    const submitBtn = document.getElementById('authSubmitBtn');
+
+    if (errEl) errEl.classList.add('hidden');
+
+    const result = window.DataService.authenticate(code, pwd, userName, remember);
+    if (!result.ok) {
+      if (errEl) {
+        errEl.textContent = result.message;
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Đang kết nối công trình...';
+    }
+
+    try {
+      await enterAppWithSession(result.session);
+      showToast(
+        `Xin chào ${result.session.userName}! Đã vào công trình ${result.session.projectCode}.`,
+        'success'
+      );
+    } catch (err) {
+      window.DataService.logout();
+      showAuthGate();
+      if (errEl) {
+        errEl.textContent =
+          'Đăng nhập đúng mã nhưng không thể kết nối Firebase: ' +
+          (err.message || err) +
+          '. Hãy kiểm tra lại firebaseConfig & Firestore Rules.';
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '🔐 Đăng nhập vào công trình';
+      }
+    }
+  }
+
+  function handleLogout() {
+    if (!confirm('Đăng xuất khỏi công trình hiện tại?')) return;
+    window.DataService.logout();
+    document.getElementById('loginPassword').value = '';
+    showAuthGate();
+    showToast('Đã đăng xuất an toàn.', 'info');
   }
 
   // ==================== KHỞI CHẠY ỨNG DỤNG ====================
   async function boot() {
     window.InAppPdfViewer.init();
+    window.DataService.initEngine();
     bindGlobalEvents();
 
-    try {
-      const data = await window.ConstructionDB.loadAllData();
-      state.project = data.project;
-      state.stages = data.stages;
-      state.items = data.items;
-      state.photos = data.photos;
-      state.pdfs = data.pdfs;
-      state.activeStageId = state.stages[0]?.id || 'stage_1';
-      renderAll();
-    } catch (err) {
-      console.error('Lỗi khởi chạy ứng dụng:', err);
-      showToast('Lỗi khởi chạy cơ sở dữ liệu IndexedDB: ' + err.message, 'error');
+    // Theo dõi trạng thái mạng online/offline ngoài công trường
+    window.addEventListener('offline', () => {
+      updateSyncStatusPill('error', 'Mất kết nối mạng (Đang chờ đồng bộ)');
+      showToast('Mất kết nối mạng — thay đổi sẽ tự đồng bộ khi có sóng trở lại.', 'warning');
+    });
+    window.addEventListener('online', () => {
+      if (window.DataService.getMode() === 'firebase') {
+        updateSyncStatusPill('connected', 'Đã đồng bộ Firebase (Real-time)');
+        showToast('Đã có mạng trở lại — đang đồng bộ dữ liệu với Firebase.', 'success');
+      }
+    });
+
+    const savedSession = window.DataService.restoreSavedSession();
+    if (savedSession) {
+      try {
+        await enterAppWithSession(savedSession);
+        return;
+      } catch (err) {
+        console.error('Lỗi tự động khôi phục phiên:', err);
+        window.DataService.logout();
+      }
     }
+
+    showAuthGate();
   }
 
   document.addEventListener('DOMContentLoaded', boot);
